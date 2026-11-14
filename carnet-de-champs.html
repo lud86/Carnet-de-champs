@@ -257,7 +257,7 @@
         <span id="odLabel">GitHub non connecté</span>
         <button class="btn ghost small" id="btnGoToGithub">Connexion GitHub</button>
       </div>
-      <span style="font-size:10px;color:#8a9280;">v2026-10-19-3</span>
+      <span style="font-size:10px;color:#8a9280;">v2026-11-14-1</span>
     </div>
   </header>
 
@@ -339,6 +339,25 @@
               <div>
                 <label class="field-label">Durée (min)</label>
                 <input type="number" step="1" id="fDuree" placeholder="auto/manuel">
+              </div>
+              <div>
+                <label class="field-label">Carburant (L)</label>
+                <input type="number" step="0.1" id="fFuel" placeholder="boîtier/manuel">
+              </div>
+              <div>
+                <label class="field-label">Conso. (L/ha)</label>
+                <input type="text" id="fFuelHa" readonly placeholder="calculée" tabindex="-1">
+              </div>
+              <div>
+                <label class="field-label">Heures moteur</label>
+                <input type="number" step="0.01" id="fEngH" placeholder="boîtier/manuel">
+              </div>
+              <div>
+                <label class="field-label">Vitesse moy. (km/h)</label>
+                <input type="number" step="0.1" id="fAvgKmh" placeholder="boîtier/manuel">
+              </div>
+              <div style="display:flex;align-items:end;">
+                <button type="button" class="btn small" id="btnMachineFromBox" title="Additionne les sessions AgOpenGPS de ce champ à cette date">Reprendre du boîtier</button>
               </div>
               <div id="fDetail1Wrap" style="display:none;">
                 <label class="field-label" id="fDetail1Label">Détail 1</label>
@@ -507,13 +526,47 @@
         </div>
 
         <div class="panel">
+          <div class="panel-title">Boîtier du tracteur (consommation, heures moteur, vitesse)</div>
+          <div class="panel-body">
+            <p class="sub" style="margin-top:0;">
+              Sur la tablette du tracteur, l'appli relève chaque minute le boîtier autoguidage (page <code>/chantiers.json</code>)
+              et rattache sa consommation aux sessions AgOpenGPS ci-dessous. Les totaux par session partent vers GitHub
+              comme le reste ; le détail minute par minute reste sur la tablette (90 jours).
+              Le boîtier garde 48 h en mémoire et les perd à la coupure du contact : laisser l'appli ouverte pendant le travail.
+            </p>
+            <div class="interv-form" style="grid-template-columns:2fr 2fr 1fr;">
+              <div>
+                <label class="field-label">Adresse du boîtier</label>
+                <input type="text" id="boxUrl" placeholder="http://192.168.5.126">
+              </div>
+              <div>
+                <label class="field-label">Journal AgOpenGPS de cette tablette</label>
+                <select id="boxDevice"><option value="">Toutes les tablettes (un seul tracteur équipé)</option></select>
+              </div>
+              <div style="display:flex;align-items:end;">
+                <label style="display:flex;align-items:center;gap:6px;font-size:13px;">
+                  <input type="checkbox" id="boxAuto"> Relevé auto (1 min)
+                </label>
+              </div>
+            </div>
+            <div class="conn-status" style="margin:12px 0 0;flex-wrap:wrap;gap:8px;">
+              <span class="conn-dot off" id="boxDot"></span>
+              <span id="boxStatus" style="color:var(--muted);flex:1 1 300px;">Boîtier non relevé</span>
+              <button class="btn small" id="btnBoxPoll">Relever maintenant</button>
+              <button class="btn small" id="btnBoxImport">Importer chantiers.json</button>
+              <input type="file" id="boxFileInput" accept=".json,application/json" multiple style="display:none;">
+            </div>
+          </div>
+        </div>
+
+        <div class="panel">
           <div class="panel-title">Sessions détectées</div>
           <div class="panel-body">
             <div id="logsEmptyNote" class="empty-note">Importe des journaux pour voir les sessions détectées.</div>
             <div style="overflow-x:auto;">
               <table class="ledger" id="logsSessionsTable" style="display:none;">
                 <thead>
-                  <tr><th>Date</th><th>Champ</th><th>Véhicule/outil</th><th>Début</th><th>Fin</th><th>Durée</th><th></th></tr>
+                  <tr><th>Date</th><th>Champ</th><th>Véhicule/outil</th><th>Début</th><th>Fin</th><th>Durée</th><th>Carburant</th><th>Moteur</th><th>Vit. moy.</th><th></th></tr>
                 </thead>
                 <tbody id="logsSessionsBody"></tbody>
               </table>
@@ -691,12 +744,13 @@ let state = {
 /* remet en forme un état chargé (fichier JSON ou dossier) : gère les anciennes
    données où "types" était un simple tableau de chaînes */
 function normalizeState(loaded){
-  const merged = Object.assign({fields:{},interventions:[],types:[...DEFAULT_TYPES],companyInfo:{...DEFAULT_COMPANY_INFO},logSessions:[]}, loaded);
+  const merged = Object.assign({fields:{},interventions:[],types:[...DEFAULT_TYPES],companyInfo:{...DEFAULT_COMPANY_INFO},logSessions:[],machineStats:{}}, loaded);
   if(Array.isArray(merged.types)){
     merged.types = merged.types.map(t => typeof t === 'string' ? {name:t, price:null} : t);
   }
   merged.companyInfo = Object.assign({...DEFAULT_COMPANY_INFO}, merged.companyInfo||{});
   if(!Array.isArray(merged.logSessions)) merged.logSessions = [];
+  if(!merged.machineStats || typeof merged.machineStats !== 'object') merged.machineStats = {};
   return merged;
 }
 
@@ -1601,6 +1655,7 @@ function resetInterventionForm(){
   document.getElementById('interventionFormTitle').textContent = 'Nouvelle intervention';
   document.getElementById('btnSubmitInterv').textContent = "Enregistrer l'intervention";
   document.getElementById('btnCancelEdit').style.display = 'none';
+  updateFuelPerHa();
   updateDynamicDetailFields();
 }
 
@@ -1620,6 +1675,10 @@ function startEditIntervention(id){
   document.getElementById('fDetails').value = interv.details || '';
   document.getElementById('fNotes').value = interv.notes || '';
   document.getElementById('fInvoiced').checked = !!interv.invoiced;
+  document.getElementById('fFuel').value = interv.fuelL != null ? interv.fuelL : '';
+  document.getElementById('fEngH').value = interv.engineH != null ? interv.engineH : '';
+  document.getElementById('fAvgKmh').value = interv.avgKmh != null ? interv.avgKmh : '';
+  updateFuelPerHa();
   updateDynamicDetailFields();
   document.getElementById('fDetail1').value = interv.detail1 || '';
   document.getElementById('fDetail2').value = interv.detail2 || '';
@@ -1652,6 +1711,9 @@ document.getElementById('interventionForm').addEventListener('submit', e=>{
     details: document.getElementById('fDetails').value.trim(),
     notes: document.getElementById('fNotes').value.trim(),
     invoiced: document.getElementById('fInvoiced').checked,
+    fuelL: frenchNumber(document.getElementById('fFuel').value),
+    engineH: frenchNumber(document.getElementById('fEngH').value),
+    avgKmh: frenchNumber(document.getElementById('fAvgKmh').value),
   };
 
   if(editingInterventionId){
@@ -1709,6 +1771,8 @@ function renderInterventions(){
       const checked = selectedInterventions.has(i.id) ? 'checked' : '';
       const detailBits = [];
       if(i.durationMin) detailBits.push(i.durationMin+' min');
+      const mt = machineText(i);
+      if(mt) detailBits.push(mt);
       if(i.detail1) detailBits.push(escapeHtml(i.detail1));
       if(i.detail2) detailBits.push(escapeHtml(i.detail2));
       if(i.details) detailBits.push(escapeHtml(i.details));
@@ -1840,7 +1904,7 @@ function formatDateFr(iso){
 function exportCsv(rows, filename){
   rows = rows || filteredInterventions();
   if(!rows.length){ toast("Aucune intervention à exporter"); return; }
-  const header = ['Date','Client','Champ','Type','Surface (ha)','Prix (€)','Durée (min)','Détail 1','Détail 2','Détails','Remarques','Facturé'];
+  const header = ['Date','Client','Champ','Type','Surface (ha)','Prix (€)','Durée (min)','Carburant (L)','Conso. (L/ha)','Heures moteur','Vitesse moy. (km/h)','Détail 1','Détail 2','Détails','Remarques','Facturé'];
   const lines = [header.join(';')];
   let total = 0;
   rows.forEach(i=>{
@@ -1854,6 +1918,10 @@ function exportCsv(rows, filename){
       i.areaHa ? String(i.areaHa).replace('.',',') : '',
       typeof i.price === 'number' ? String(i.price).replace('.',',') : '',
       i.durationMin || '',
+      frNum(i.fuelL, 1),
+      frNum(fuelPerHa(i), 1),
+      frNum(i.engineH, 2),
+      frNum(i.avgKmh, 1),
       (i.detail1||'').replace(/;/g,','),
       (i.detail2||'').replace(/;/g,','),
       (i.details||'').replace(/;/g,','),
@@ -1862,7 +1930,7 @@ function exportCsv(rows, filename){
     ];
     lines.push(line.map(v=>`"${String(v).replace(/"/g,'""')}"`).join(';'));
   });
-  lines.push(['','','','','Total',String(total.toFixed(2)).replace('.',','),'','','','','',''].map(v=>`"${v}"`).join(';'));
+  lines.push(['','','','','Total',String(total.toFixed(2)).replace('.',','),'','','','','','','','','',''].map(v=>`"${v}"`).join(';'));
   const blob = new Blob(["\uFEFF"+lines.join('\r\n')], {type:'text/csv;charset=utf-8;'});
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -1899,8 +1967,10 @@ function renderAll(){
 
 function hydrateLogSessionsFromState(){
   logSessions = (state.logSessions||[]).map(s=>({
-    fieldName: s.fieldName, start: new Date(s.start), end: new Date(s.end), durationMin: s.durationMin, vehicle: s.vehicle||null,
+    fieldName: s.fieldName, start: new Date(s.start), end: new Date(s.end), durationMin: s.durationMin, vehicle: s.vehicle||null, device: s.device||'default',
   }));
+  boxRefreshDeviceSelect();
+  boxRecomputeStats();
   renderLogSessions();
 }
 
@@ -2119,7 +2189,9 @@ async function refreshLogsFromFolder(showToast){
   const allEvents = fileGroups.reduce((acc,g)=> acc.concat(g.events), []);
   const sessions = computeSessionsFromEvents(allEvents);
   logSessions = sessions;
-  state.logSessions = sessions.map(s=>({fieldName:s.fieldName, start:s.start.toISOString(), end:s.end.toISOString(), durationMin:s.durationMin, vehicle:s.vehicle||null}));
+  state.logSessions = sessions.map(s=>({fieldName:s.fieldName, start:s.start.toISOString(), end:s.end.toISOString(), durationMin:s.durationMin, vehicle:s.vehicle||null, device:s.device||'default'}));
+  boxRefreshDeviceSelect();
+  boxRecomputeStats();
   renderLogSessions();
   scheduleSave();
   if(showToast) toast(sessions.length+" session(s) détectée(s) dans "+filesRead+" fichier(s)");
@@ -2280,7 +2352,7 @@ function computeSessionsFromEvents(allEvents){
     }
     const key = ev.fieldName.toLowerCase();
     if(ev.type === 'open'){
-      openTimes[key] = {name: ev.fieldName, date: ev.date, vehicle: currentVehicleByDevice[ev.device] || null};
+      openTimes[key] = {name: ev.fieldName, date: ev.date, vehicle: currentVehicleByDevice[ev.device] || null, device: ev.device || 'default'};
     } else {
       const open = openTimes[key];
       if(open){
@@ -2292,6 +2364,7 @@ function computeSessionsFromEvents(allEvents){
             end: ev.date,
             durationMin,
             vehicle: open.vehicle || null,
+            device: open.device || 'default',
           });
         }
         delete openTimes[key];
@@ -2319,7 +2392,9 @@ async function importLogFiles(fileList){
   }
   const sessions = computeSessionsFromEvents(allEvents);
   logSessions = sessions;
-  state.logSessions = sessions.map(s=>({fieldName:s.fieldName, start:s.start.toISOString(), end:s.end.toISOString(), durationMin:s.durationMin, vehicle:s.vehicle||null}));
+  state.logSessions = sessions.map(s=>({fieldName:s.fieldName, start:s.start.toISOString(), end:s.end.toISOString(), durationMin:s.durationMin, vehicle:s.vehicle||null, device:s.device||'default'}));
+  boxRefreshDeviceSelect();
+  boxRecomputeStats();
   renderLogSessions();
   scheduleSave();
   toast(sessions.length+" session(s) détectée(s) dans "+fileList.length+" fichier(s)");
@@ -2362,6 +2437,9 @@ function renderLogSessions(){
       <td>${fmtTime(s.start)}</td>
       <td>${fmtTime(s.end)}</td>
       <td>${fmtDur(s.durationMin)}</td>
+      ${(()=>{ const m = machineForSession(s); return m
+          ? `<td>${frNum(m.fuelL,1)} L</td><td>${frNum(m.engH,2)} h</td><td>${m.workH>0.01 ? frNum(m.workKm/m.workH,1)+' km/h' : '—'}</td>`
+          : '<td>—</td><td>—</td><td>—</td>'; })()}
       <td><button class="btn small" data-session-idx="${idx}">+ Intervention</button></td>
     </tr>`;
   }).join('');
@@ -2390,6 +2468,7 @@ function prefillInterventionFromSession(session){
   document.getElementById('fDate').value = iso;
   document.getElementById('fDuree').value = session.durationMin;
   if(session.vehicle) document.getElementById('fNotes').value = 'Véhicule/outil : '+session.vehicle;
+  fillMachineFields(machineForSession(session));
   document.getElementById('interventionForm').scrollIntoView({behavior:'smooth', block:'start'});
 }
 
@@ -2533,10 +2612,284 @@ if(!fsApiSupported){
 initMap();
 renderAll();
 document.getElementById('fDate').valueAsDate = new Date();
+
+/* ============================================================
+   BOÎTIER DU TRACTEUR (ECU autoguidage) : consommation, heures
+   moteur, vitesse moyenne
+   ------------------------------------------------------------
+   Le boîtier publie GET /chantiers.json?since=<minute UTC> :
+   {now, total:{...}, min:[[minuteUTC, carburant_mL, moteur_s, travail_s, travail_dm], ...]}
+   La tablette du tracteur le relève chaque minute. Les minutes brutes restent
+   sur la tablette (IndexedDB, 90 jours) ; seuls les totaux par session
+   AgOpenGPS (state.machineStats) sont synchronisés via GitHub.
+   L'appli est en https et le boîtier en http sur le réseau local : Chrome/Edge
+   l'autorisent avec targetAddressSpace:'local' après l'autorisation
+   « Accès au réseau local » demandée par le navigateur.
+   (var et non let/const : renderAll() est appelé plus haut dans le script)
+   ============================================================ */
+var BOX_CFG_KEY = 'carnet-de-champs-boitier';
+var BOX_KEEP_MIN = 90*1440;
+var boxRaw = {};          // minuteUTC -> [mL, moteur_s, travail_s, dm]
+var boxRawLoaded = false;
+var boxTimer = null;
+var boxBusy = false;
+
+function frNum(v, dec){
+  if(typeof v !== 'number' || !isFinite(v)) return '';
+  return v.toFixed(dec).replace('.',',');
+}
+function fuelPerHa(i){
+  return (typeof i.fuelL === 'number' && i.areaHa > 0) ? i.fuelL / i.areaHa : null;
+}
+function machineText(i){
+  const b = [];
+  if(typeof i.fuelL === 'number'){
+    const h = fuelPerHa(i);
+    b.push(frNum(i.fuelL,1)+' L'+(h!=null ? ' ('+frNum(h,1)+' L/ha)' : ''));
+  }
+  if(typeof i.engineH === 'number') b.push(frNum(i.engineH,2)+' h moteur');
+  if(typeof i.avgKmh === 'number') b.push(frNum(i.avgKmh,1)+' km/h');
+  return b.join(' · ');
+}
+
+function loadBoxCfg(){
+  try{ return Object.assign({url:'', device:'', auto:false}, JSON.parse(localStorage.getItem(BOX_CFG_KEY)||'{}')); }
+  catch(e){ return {url:'', device:'', auto:false}; }
+}
+function saveBoxCfg(cfg){
+  try{ localStorage.setItem(BOX_CFG_KEY, JSON.stringify(cfg)); }catch(e){}
+}
+function boxBaseUrl(cfg){
+  let u = (cfg.url||'').trim();
+  if(!u) return '';
+  if(!/^https?:\/\//i.test(u)) u = 'http://'+u;
+  return u.replace(/\/+$/,'');
+}
+function boxSetStatus(ok, text){
+  document.getElementById('boxDot').className = 'conn-dot '+(ok ? 'on' : 'off');
+  document.getElementById('boxStatus').textContent = text;
+}
+
+function sessionKey(s){
+  const st = s.start instanceof Date ? s.start.toISOString() : s.start;
+  return s.fieldName+'|'+st+'|'+(s.device||'default');
+}
+function machineForSession(s){
+  return (state.machineStats||{})[sessionKey(s)] || null;
+}
+
+async function boxLoadRaw(){
+  if(boxRawLoaded) return;
+  const r = await idbGet('boxRaw');
+  if(r && typeof r === 'object') boxRaw = Object.assign(r, boxRaw);
+  boxRawLoaded = true;
+}
+async function boxSaveRaw(){
+  const keys = Object.keys(boxRaw);
+  if(keys.length){
+    const newest = Math.max(...keys.map(Number));
+    keys.forEach(k=>{ if(Number(k) < newest - BOX_KEEP_MIN) delete boxRaw[k]; });
+  }
+  await idbSet('boxRaw', boxRaw);
+}
+/* ajoute les minutes d'une réponse du boîtier ; renvoie le nombre de minutes nouvelles ou modifiées */
+function boxMerge(json){
+  if(!json || !Array.isArray(json.min)) throw new Error("réponse inattendue (pas de liste de minutes)");
+  let n = 0;
+  json.min.forEach(r=>{
+    if(!Array.isArray(r) || r.length < 5) return;
+    const t = Number(r[0]); if(!(t > 0)) return;
+    const v = [Number(r[1])||0, Number(r[2])||0, Number(r[3])||0, Number(r[4])||0];
+    const old = boxRaw[t];
+    if(!old || old.join() !== v.join()){ boxRaw[t] = v; n++; }
+  });
+  return n;
+}
+
+/* totaux d'une session à partir des minutes brutes (null si aucune minute) */
+function boxStatsFor(startMs, endMs){
+  const a = Math.floor(startMs/60000), b = Math.floor(endMs/60000);
+  let fuel=0, eng=0, work=0, dm=0, n=0;
+  for(let t=a; t<=b; t++){
+    const v = boxRaw[t];
+    if(!v) continue;
+    fuel += v[0]; eng += v[1]; work += v[2]; dm += v[3]; n++;
+  }
+  if(!n) return null;
+  return {fuelL: +(fuel/1000).toFixed(2), engH: +(eng/3600).toFixed(3), workH: +(work/3600).toFixed(3), workKm: +(dm/10000).toFixed(3), minutes: n};
+}
+
+/* recalcule les totaux des sessions couvertes par les minutes de CETTE tablette */
+function boxRecomputeStats(){
+  if(!boxRawLoaded || !Object.keys(boxRaw).length || !logSessions.length) return false;
+  const cfg = loadBoxCfg();
+  if(!state.machineStats) state.machineStats = {};
+  let changed = false;
+  logSessions.forEach(s=>{
+    if(cfg.device && (s.device||'default') !== cfg.device) return;
+    const st = boxStatsFor(s.start.getTime(), s.end.getTime());
+    if(!st) return;
+    const k = sessionKey(s);
+    if(JSON.stringify(state.machineStats[k]) !== JSON.stringify(st)){ state.machineStats[k] = st; changed = true; }
+  });
+  if(changed){ renderLogSessions(); scheduleSave(); }
+  return changed;
+}
+
+async function boxPoll(manual){
+  const cfg = loadBoxCfg();
+  const base = boxBaseUrl(cfg);
+  if(!base){ if(manual) toast("Indique l'adresse du boîtier (ex. http://192.168.5.126)"); return; }
+  if(boxBusy) return;
+  boxBusy = true;
+  try{
+    await boxLoadRaw();
+    const keys = Object.keys(boxRaw).map(Number);
+    // on redemande les 2 dernières minutes connues (au cas où), sinon tout ce que le boîtier a
+    const since = keys.length ? Math.max(...keys) - 2 : 0;
+    const opts = {cache:'no-store', mode:'cors'};
+    if(base.startsWith('http:')) opts.targetAddressSpace = 'local';
+    const ctrl = new AbortController();
+    const to = setTimeout(()=>ctrl.abort(), 8000);
+    opts.signal = ctrl.signal;
+    let res;
+    try{ res = await fetch(base+'/chantiers.json?since='+since, opts); }
+    finally{ clearTimeout(to); }
+    if(!res.ok) throw new Error('HTTP '+res.status);
+    const json = await res.json();
+    const n = boxMerge(json);
+    if(n) await boxSaveRaw();
+    boxRecomputeStats();
+    const t = json.total || {};
+    let txt = 'Relevé '+new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'})
+      +' — depuis la mise en route : '+frNum(t.carburantL||0,1)+' L, '+frNum(t.moteurH||0,2)+' h moteur';
+    if(t.travailH > 0.01) txt += ', '+frNum(t.travailKm/t.travailH,1)+' km/h en travail';
+    if(json.compteurH != null) txt += ' · compteur '+frNum(json.compteurH,1)+' h';
+    if(!json.heureGps) txt += ' · en attente de l\'heure GPS (minutes non datées)';
+    boxSetStatus(true, txt);
+    if(manual) toast(n ? n+' minute(s) reçue(s) du boîtier' : 'Boîtier relevé — rien de nouveau');
+  }catch(e){
+    console.warn('Relevé boîtier impossible', e);
+    let why = (e && e.name === 'AbortError') ? "pas de réponse" : (e.message || String(e));
+    if(location.protocol === 'https:' && e && e.name === 'TypeError'){
+      why += " — si le boîtier répond dans un autre onglet, autorise « Accès au réseau local » (ou « Contenu non sécurisé ») pour ce site dans les paramètres du navigateur, ou utilise « Importer chantiers.json »";
+    }
+    boxSetStatus(false, 'Boîtier injoignable ('+new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'})+') : '+why);
+    if(manual) toast('Boîtier injoignable');
+  }finally{
+    boxBusy = false;
+  }
+}
+
+async function boxImportFiles(fileList){
+  await boxLoadRaw();
+  let n = 0, files = 0;
+  for(const file of fileList){
+    try{ n += boxMerge(JSON.parse(await file.text())); files++; }
+    catch(e){ console.error('Fichier boîtier illisible', file.name, e); toast('Fichier illisible : '+file.name); }
+  }
+  if(n) await boxSaveRaw();
+  const changed = boxRecomputeStats();
+  toast(n+' minute(s) importée(s) de '+files+' fichier(s)'+(changed ? ' — sessions mises à jour' : ''));
+}
+
+function boxRefreshDeviceSelect(){
+  const sel = document.getElementById('boxDevice');
+  if(!sel) return;
+  const cfg = loadBoxCfg();
+  const devices = Array.from(new Set(logSessions.map(s=>s.device||'default'))).sort();
+  if(cfg.device && !devices.includes(cfg.device)) devices.push(cfg.device);
+  sel.innerHTML = '<option value="">Toutes les tablettes (un seul tracteur équipé)</option>'
+    + devices.map(d=>`<option value="${escapeHtml(d)}">${escapeHtml(d === 'default' ? 'Journal sans nom de tablette' : d)}</option>`).join('');
+  sel.value = cfg.device || '';
+}
+
+function boxStartAuto(){
+  clearInterval(boxTimer);
+  boxTimer = null;
+  const cfg = loadBoxCfg();
+  if(cfg.auto && boxBaseUrl(cfg)){
+    boxTimer = setInterval(()=>boxPoll(false), 60000);
+    boxPoll(false);
+  }
+}
+
+/* formulaire d'intervention */
+function fillMachineFields(m){
+  if(!m) return false;
+  document.getElementById('fFuel').value = m.fuelL != null ? (+m.fuelL.toFixed(1)) : '';
+  document.getElementById('fEngH').value = m.engH != null ? (+m.engH.toFixed(2)) : '';
+  document.getElementById('fAvgKmh').value = m.workH > 0.01 ? (+(m.workKm/m.workH).toFixed(1)) : '';
+  updateFuelPerHa();
+  return true;
+}
+function currentFormSurface(){
+  const v = frenchNumber(document.getElementById('fSurface').value);
+  if(v) return v;
+  const f = state.fields[document.getElementById('fChamp').value];
+  return f ? (f.workedHa != null ? f.workedHa : f.areaHa) : null;
+}
+function updateFuelPerHa(){
+  const fuel = frenchNumber(document.getElementById('fFuel').value);
+  const ha = currentFormSurface();
+  document.getElementById('fFuelHa').value = (fuel != null && ha > 0) ? frNum(fuel/ha, 1) : '';
+}
+['fFuel','fSurface','fChamp'].forEach(id=>{
+  const el = document.getElementById(id);
+  el.addEventListener('input', updateFuelPerHa);
+  el.addEventListener('change', updateFuelPerHa);
+});
+
+document.getElementById('btnMachineFromBox').addEventListener('click', ()=>{
+  const f = state.fields[document.getElementById('fChamp').value];
+  const date = document.getElementById('fDate').value;
+  if(!f || !date){ toast("Choisis d'abord le champ et la date"); return; }
+  const key = f.name.trim().toLowerCase();
+  const sum = {fuelL:0, engH:0, workH:0, workKm:0}; let n = 0;
+  logSessions.forEach(s=>{
+    if(s.fieldName.trim().toLowerCase() !== key) return;
+    const d = s.start;
+    const iso = d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+    if(iso !== date) return;
+    const m = machineForSession(s);
+    if(!m) return;
+    sum.fuelL += m.fuelL; sum.engH += m.engH; sum.workH += m.workH; sum.workKm += m.workKm; n++;
+  });
+  if(!n){ toast("Aucune donnée du boîtier pour « "+f.name+" » à cette date"); return; }
+  fillMachineFields(sum);
+  toast(n+' session(s) additionnée(s)');
+});
+
+/* réglages */
+(function initBoxUi(){
+  const cfg = loadBoxCfg();
+  document.getElementById('boxUrl').value = cfg.url || '';
+  document.getElementById('boxAuto').checked = !!cfg.auto;
+  const save = ()=>{
+    const c = loadBoxCfg();
+    c.url = document.getElementById('boxUrl').value.trim();
+    c.device = document.getElementById('boxDevice').value;
+    c.auto = document.getElementById('boxAuto').checked;
+    saveBoxCfg(c);
+  };
+  document.getElementById('boxUrl').addEventListener('change', ()=>{ save(); boxStartAuto(); });
+  document.getElementById('boxAuto').addEventListener('change', ()=>{ save(); boxStartAuto(); });
+  document.getElementById('boxDevice').addEventListener('change', ()=>{ save(); boxRecomputeStats(); });
+  document.getElementById('btnBoxPoll').addEventListener('click', ()=>{ save(); boxPoll(true); });
+  document.getElementById('btnBoxImport').addEventListener('click', ()=>document.getElementById('boxFileInput').click());
+  document.getElementById('boxFileInput').addEventListener('change', e=>{
+    if(e.target.files.length) boxImportFiles(Array.from(e.target.files));
+    e.target.value = '';
+  });
+})();
+
 (async function initConnections(){
+  await boxLoadRaw();
   await tryRestoreGithub();
   await tryRestoreDirHandle();
   await tryRestoreLogsDirHandle();
+  boxRecomputeStats();
+  boxStartAuto();
 })();
 
 if('serviceWorker' in navigator){

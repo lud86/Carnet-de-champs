@@ -1,4 +1,4 @@
-const CACHE_NAME = 'carnet-de-champs-v2026-10-19-3';
+const CACHE_NAME = 'carnet-de-champs-v2026-11-14-1';
 const APP_SHELL = ['./', './index.html', './manifest.json'];
 
 self.addEventListener('install', (event) => {
