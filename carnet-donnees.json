@@ -1,0 +1,53 @@
+{
+  "fields": {},
+  "interventions": [],
+  "types": [
+    {
+      "name": "Semis",
+      "field1Label": "Variété",
+      "field2Label": "Densité",
+      "price": null
+    },
+    {
+      "name": "Pulvérisation",
+      "field1Label": "Produit",
+      "field2Label": "Dose",
+      "price": null
+    },
+    {
+      "name": "Travail du sol",
+      "field1Label": "Façon culturale",
+      "field2Label": null,
+      "price": null
+    },
+    {
+      "name": "Récolte",
+      "field1Label": null,
+      "field2Label": null,
+      "price": null
+    },
+    {
+      "name": "Épandage",
+      "field1Label": "Produit",
+      "field2Label": "Dose",
+      "price": null
+    },
+    {
+      "name": "Autre",
+      "field1Label": null,
+      "field2Label": null,
+      "price": null
+    }
+  ],
+  "companyInfo": {
+    "name": "",
+    "address": "",
+    "siret": "",
+    "rcsCity": "",
+    "paymentDays": 30,
+    "vatSubject": true,
+    "vatRate": 20,
+    "vatNumber": "",
+    "nextInvoiceNumber": 1
+  }
+}
