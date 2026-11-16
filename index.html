@@ -257,7 +257,7 @@
         <span id="odLabel">GitHub non connecté</span>
         <button class="btn ghost small" id="btnGoToGithub">Connexion GitHub</button>
       </div>
-      <span style="font-size:10px;color:#8a9280;">v2026-11-14-1</span>
+      <span style="font-size:10px;color:#8a9280;">v2026-11-16-1</span>
     </div>
   </header>
 
@@ -2892,9 +2892,41 @@ document.getElementById('btnMachineFromBox').addEventListener('click', ()=>{
   boxStartAuto();
 })();
 
+/* Sans ce bloc, une tablette qu'on ne ferme jamais vraiment peut rester des
+   jours sur une ancienne version : le navigateur ne revérifie sw.js que selon
+   son propre rythme (souvent ~24h, parfois plus si l'appli reste ouverte en
+   permanence), et même quand une nouvelle version s'installe, l'onglet déjà
+   chargé continue de faire tourner l'ancien code JS en mémoire tant qu'il
+   n'est pas rechargé. On force donc une vérification à chaque ouverture/retour
+   au premier plan et à chaque heure, et on recharge automatiquement la page
+   dès qu'une nouvelle version prend le contrôle. */
 if('serviceWorker' in navigator){
   window.addEventListener('load', ()=>{
-    navigator.serviceWorker.register('sw.js').catch(e=>console.warn('Service worker non enregistré', e));
+    navigator.serviceWorker.register('sw.js').then(reg=>{
+      const checkForUpdate = ()=> reg.update().catch(()=>{});
+      checkForUpdate();
+      document.addEventListener('visibilitychange', ()=>{
+        if(document.visibilityState === 'visible') checkForUpdate();
+      });
+      setInterval(checkForUpdate, 60*60*1000);
+
+      reg.addEventListener('updatefound', ()=>{
+        const nw = reg.installing;
+        if(!nw) return;
+        nw.addEventListener('statechange', ()=>{
+          if(nw.state === 'installed' && navigator.serviceWorker.controller){
+            toast("Mise à jour de l'appli, rechargement...");
+          }
+        });
+      });
+    }).catch(e=>console.warn('Service worker non enregistré', e));
+
+    let reloadingForUpdate = false;
+    navigator.serviceWorker.addEventListener('controllerchange', ()=>{
+      if(reloadingForUpdate) return;
+      reloadingForUpdate = true;
+      window.location.reload();
+    });
   });
 }
 
