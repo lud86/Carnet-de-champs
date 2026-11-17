@@ -140,6 +140,17 @@
 
   /* ---- champs view ---- */
   .fields-layout{display:grid;grid-template-columns:1.1fr 1fr;gap:16px;align-items:start;}
+  .yf-layout{display:grid;grid-template-columns:1fr 260px;gap:0;}
+  #yfMap{height:520px;background:#e9e7db;}
+  .yf-side{border-left:1px solid var(--line);padding:12px 14px;font-size:13px;}
+  .yf-legend{margin-bottom:14px;}
+  .yf-leg-row{display:flex;align-items:center;gap:8px;padding:3px 0;}
+  .yf-sw{width:22px;height:14px;border-radius:2px;flex:none;border:1px solid rgba(0,0,0,.15);}
+  .yf-leg-ha{margin-left:auto;color:var(--muted);font-size:12px;}
+  .yf-stats > div{display:flex;justify-content:space-between;gap:10px;padding:5px 0;border-top:1px solid var(--line);}
+  .yf-stats span{color:var(--muted);}
+  table.ledger tr.yf-sel td{background:var(--green-wash);}
+  @media (max-width:820px){ .yf-layout{grid-template-columns:1fr;} .yf-side{border-left:none;border-top:1px solid var(--line);} #yfMap{height:380px;} }
   #map{height:440px;border:1px solid var(--line);border-radius:var(--radius);background:#e9e7db;}
   .field-row{
     display:flex;align-items:center;gap:10px;
@@ -257,7 +268,7 @@
         <span id="odLabel">GitHub non connecté</span>
         <button class="btn ghost small" id="btnGoToGithub">Connexion GitHub</button>
       </div>
-      <span style="font-size:10px;color:#8a9280;">v2026-11-16-1</span>
+      <span style="font-size:10px;color:#8a9280;">v2026-11-17-1</span>
     </div>
   </header>
 
@@ -272,6 +283,7 @@
       <button class="tab-btn" data-view="interventions">Interventions <span class="count" id="countInterv"></span></button>
       <button class="tab-btn" data-view="types">Types d'intervention</button>
       <button class="tab-btn" data-view="temps">Temps passé</button>
+      <button class="tab-btn" data-view="recoltes">Récoltes <span class="count" id="countHarv"></span></button>
       <button class="tab-btn" data-view="donnees">Données &amp; export</button>
     </nav>
 
@@ -576,6 +588,58 @@
       </section>
 
       <!-- ===== DONNEES ===== -->
+      <!-- ===== RÉCOLTES (YieldFlo) ===== -->
+      <section class="view" id="view-recoltes">
+        <div class="view-head">
+          <div>
+            <h2>Récoltes</h2>
+            <p class="sub">Rendement de la moissonneuse, lu dans YieldFlo (<code>Documents\YieldFlo\YieldFlo.db</code>)</p>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-body">
+            <p class="sub" style="margin-top:0;">
+              Sur la tablette de la moissonneuse, lie le dossier <code>Documents\YieldFlo</code> (ou <code>Documents</code>).
+              L'appli lit la base de YieldFlo, même pendant qu'il tourne, rattache chaque point au champ dont il tombe
+              dans le contour AgOpenGPS, et calcule par champ et par jour : tonnes, surface, t/ha et carte de rendement.
+              Seuls ces résumés partent vers GitHub (pas les points), donc les cartes arrivent aussi sur le téléphone et le bureau.
+            </p>
+            <div class="conn-status" style="margin-bottom:10px;flex-wrap:wrap;gap:8px;">
+              <span class="conn-dot off" id="yfDot"></span>
+              <span id="yfLabel" style="color:var(--muted);flex:1 1 280px;">Aucun dossier YieldFlo lié</span>
+              <button class="btn small" id="btnYfPick">Lier le dossier YieldFlo</button>
+              <button class="btn small" id="btnYfRefresh">Relire</button>
+              <button class="btn small" id="btnYfImport">Importer YieldFlo.db</button>
+              <input type="file" id="yfFileInput" accept=".db,.db-wal" multiple style="display:none;">
+            </div>
+            <p class="sub" id="yfInfo" style="margin:0;"></p>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-title">Récoltes par champ et par jour</div>
+          <div id="yfList"></div>
+        </div>
+
+        <div class="panel" id="yfMapPanel" style="display:none;">
+          <div class="panel-title"><span id="yfMapTitle">Carte</span>
+            <span style="display:flex;gap:8px;align-items:center;font-family:Inter,sans-serif;font-weight:500;font-size:12.5px;">
+              <select id="yfWhat" style="width:auto;padding:4px 6px;font-size:12.5px;"><option value="rdt">Rendement</option><option value="hum">Humidité</option></select>
+              <select id="yfClasses" style="width:auto;padding:4px 6px;font-size:12.5px;"><option value="q">5 classes égales en surface</option><option value="fixe">Classes de 1 t/ha</option></select>
+              <button class="btn small" id="btnYfPdf">PDF</button>
+            </span>
+          </div>
+          <div class="yf-layout">
+            <div id="yfMap"></div>
+            <div class="yf-side">
+              <div class="yf-legend" id="yfLegend"></div>
+              <div class="yf-stats" id="yfStats"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <section class="view" id="view-donnees">
         <div class="view-head">
           <div>
@@ -737,6 +801,7 @@ const DEFAULT_COMPANY_INFO = {
 let state = {
   fields: {},          // id -> {id,name,client,boundary:[[lat,lon],...],areaHa,source}
   interventions: [],   // {id,fieldId,type,date,client,areaHa,price,detail1,detail2,details,notes,invoiced}
+  harvests: [],        // récoltes YieldFlo : {id,fieldId,fieldName,date,crop,tonnes,ha,tha,moist,stats,grid,...}
   types: [...DEFAULT_TYPES],   // {name, price, field1Label, field2Label}
   companyInfo: {...DEFAULT_COMPANY_INFO},
 };
@@ -744,13 +809,14 @@ let state = {
 /* remet en forme un état chargé (fichier JSON ou dossier) : gère les anciennes
    données où "types" était un simple tableau de chaînes */
 function normalizeState(loaded){
-  const merged = Object.assign({fields:{},interventions:[],types:[...DEFAULT_TYPES],companyInfo:{...DEFAULT_COMPANY_INFO},logSessions:[],machineStats:{}}, loaded);
+  const merged = Object.assign({fields:{},interventions:[],types:[...DEFAULT_TYPES],companyInfo:{...DEFAULT_COMPANY_INFO},logSessions:[],machineStats:{},harvests:[]}, loaded);
   if(Array.isArray(merged.types)){
     merged.types = merged.types.map(t => typeof t === 'string' ? {name:t, price:null} : t);
   }
   merged.companyInfo = Object.assign({...DEFAULT_COMPANY_INFO}, merged.companyInfo||{});
   if(!Array.isArray(merged.logSessions)) merged.logSessions = [];
   if(!merged.machineStats || typeof merged.machineStats !== 'object') merged.machineStats = {};
+  if(!Array.isArray(merged.harvests)) merged.harvests = [];   // récoltes YieldFlo (17/11/2026)
   return merged;
 }
 
@@ -1963,6 +2029,7 @@ function renderAll(){
   renderInterventions();
   renderCompanyInfo();
   hydrateLogSessionsFromState();
+  if(typeof renderHarvests === 'function') renderHarvests();   // récoltes YieldFlo (fin du script)
 }
 
 function hydrateLogSessionsFromState(){
@@ -2883,11 +2950,604 @@ document.getElementById('btnMachineFromBox').addEventListener('click', ()=>{
   });
 })();
 
+/* ---- YF_CORE_START : calculs purs (sans DOM), testables hors navigateur ---- */
+var YF_TW_DEFAULT_LB = 60;          // poids specifique par defaut (lb/bu) si la culture n'en a pas
+var YF_LB_KG = 0.453592;
+var YF_AC_HA = 0.404686;
+
+/* Applique le journal WAL de SQLite (YieldFlo.db-wal) a la base : YieldFlo garde
+   ses dernieres donnees dans ce fichier tant qu'il tourne. Renvoie une copie de la
+   base, remise en mode "journal classique" pour sql.js. */
+function yfApplyWal(dbBytes, walBytes){
+  var db = new Uint8Array(dbBytes);
+  var out = db;
+  if(walBytes && walBytes.length >= 32){
+    var w = new DataView(walBytes.buffer, walBytes.byteOffset, walBytes.byteLength);
+    var magic = w.getUint32(0);
+    if(magic === 0x377f0682 || magic === 0x377f0683){
+      var pageSize = w.getUint32(8); if(pageSize === 1) pageSize = 65536;
+      var salt1 = w.getUint32(16), salt2 = w.getUint32(20);
+      var pending = {}, committed = {}, dbPages = 0;
+      for(var off = 32; off + 24 + pageSize <= walBytes.length; off += 24 + pageSize){
+        if(w.getUint32(off + 8) !== salt1 || w.getUint32(off + 12) !== salt2) break;   // fin des trames valides
+        var pg = w.getUint32(off), commitSize = w.getUint32(off + 4);
+        pending[pg] = off + 24;
+        if(commitSize){                                     // trame de validation : la transaction compte
+          for(var k in pending) committed[k] = pending[k];
+          pending = {};
+          dbPages = commitSize;
+        }
+      }
+      if(dbPages){
+        var dbPageSize = (db[16] << 8 | db[17]); if(dbPageSize === 1) dbPageSize = 65536;
+        if(!db.length) dbPageSize = pageSize;
+        if(dbPageSize === pageSize){
+          out = new Uint8Array(dbPages * pageSize);
+          out.set(db.subarray(0, Math.min(db.length, out.length)));
+          for(var p in committed){
+            var n = +p;
+            if(n >= 1 && n <= dbPages) out.set(walBytes.subarray(committed[p], committed[p] + pageSize), (n - 1) * pageSize);
+          }
+        }
+      }
+    }
+  }
+  if(out === db) out = new Uint8Array(db);
+  if(out.length > 19){ out[18] = 1; out[19] = 1; }        // mode WAL -> journal classique
+  return out;
+}
+
+function yfRows(db, sql){
+  var r = db.exec(sql);
+  if(!r.length) return [];
+  var cols = r[0].columns;
+  return r[0].values.map(function(v){ var o = {}; cols.forEach(function(c, i){ o[c] = v[i]; }); return o; });
+}
+
+/* Lit les taches de YieldFlo.db : taches, cultures, coupes et points */
+function yfReadDb(SQL, bytes){
+  var db = new SQL.Database(bytes);
+  try{
+    var jobs = yfRows(db, "SELECT j.id, j.name, j.status, j.started_at, j.crop_id, j.header_id, " +
+                          "c.name AS crop, c.test_weight AS tw, h.cut_width AS width " +
+                          "FROM jobs j LEFT JOIN crops c ON c.id = j.crop_id LEFT JOIN headers h ON h.id = j.header_id ORDER BY j.id");
+    var pts = db.exec("SELECT job_id, timestamp, latitude, longitude, speed, heading, yield_rate, moisture, acres_accumulated " +
+                      "FROM yield_data ORDER BY job_id, timestamp, id");
+    return { jobs: jobs, points: pts.length ? pts[0].values : [] };
+  } finally { db.close(); }
+}
+
+function yfPipRing(lat, lon, ring){
+  var c = false;
+  for(var i = 0, j = ring.length - 1; i < ring.length; j = i++){
+    var yi = ring[i][0], xi = ring[i][1], yj = ring[j][0], xj = ring[j][1];
+    if((yi > lat) !== (yj > lat) && lon < (xj - xi) * (lat - yi) / (yj - yi) + xi) c = !c;
+  }
+  return c;
+}
+/* contour AgOpenGPS : 1er anneau = bordure exterieure, les suivants = bordures interieures (trous) */
+function yfInField(lat, lon, f){
+  if(lat < f._bb[0] || lat > f._bb[2] || lon < f._bb[1] || lon > f._bb[3]) return false;
+  if(!yfPipRing(lat, lon, f.boundary[0])) return false;
+  for(var i = 1; i < f.boundary.length; i++) if(yfPipRing(lat, lon, f.boundary[i])) return false;
+  return true;
+}
+function yfPrepFields(fields){
+  return fields.filter(function(f){ return f.boundary && f.boundary.length && f.boundary[0].length > 2; }).map(function(f){
+    var r = f.boundary[0], bb = [90, 180, -90, -180];
+    r.forEach(function(p){ bb[0] = Math.min(bb[0], p[0]); bb[1] = Math.min(bb[1], p[1]); bb[2] = Math.max(bb[2], p[0]); bb[3] = Math.max(bb[3], p[1]); });
+    return { id: f.id, name: f.name, boundary: f.boundary, _bb: bb };
+  });
+}
+
+function yfLocalDate(d){
+  var m = d.getMonth() + 1, j = d.getDate();
+  return d.getFullYear() + '-' + (m < 10 ? '0' : '') + m + '-' + (j < 10 ? '0' : '') + j;
+}
+function yfMedian(a){
+  if(!a.length) return 0;
+  var s = a.slice().sort(function(x, y){ return x - y; }), h = s.length >> 1;
+  return s.length % 2 ? s[h] : (s[h - 1] + s[h]) / 2;
+}
+function yfB64(u8){
+  var s = '';
+  for(var i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+function yfUnB64(b){
+  var s = atob(b), u = new Uint8Array(s.length);
+  for(var i = 0; i < s.length; i++) u[i] = s.charCodeAt(i);
+  return u;
+}
+
+/* Points -> recoltes par champ et par jour.
+   Totaux (tonnes, surface) : tous les points, comme le cumul de YieldFlo.
+   Carte : points nettoyes (vitesse, debuts / fins de passe, valeurs aberrantes),
+   moyennes sur une grille de opts.step metres, decoupee au contour du champ. */
+function yfBuildHarvests(data, fields, opts){
+  opts = opts || {};
+  var STEP = opts.step || 10, FILL = opts.fillPts != null ? opts.fillPts : 4, TAIL = opts.tailPts != null ? opts.tailPts : 1;
+  var fs = yfPrepFields(fields);
+  var jobs = {};
+  data.jobs.forEach(function(j){
+    var twKg = (j.tw > 0 ? j.tw : YF_TW_DEFAULT_LB) * YF_LB_KG;
+    jobs[j.id] = { j: j, k: twKg / 1000 / YF_AC_HA };      // bu/ac -> t/ha
+  });
+  var groups = {}, outside = 0, lastField = null;
+  var prevJob = null, prevAc = 0, prevT = 0, prevHd = null, passNo = 0;
+  data.points.forEach(function(p){
+    var jobId = p[0], t = new Date(p[1]), lat = p[2], lon = p[3], spd = p[4], hd = p[5], yr = p[6], mo = p[7], ac = p[8];
+    var J = jobs[jobId]; if(!J) return;
+    var dHa = 0;
+    if(jobId === prevJob){ dHa = Math.max(0, ac - prevAc) * YF_AC_HA; if(dHa > 0.05) dHa = 0; }   // saut aberrant
+    var tm = t.getTime();
+    var dh = prevHd == null ? 0 : Math.abs(((hd - prevHd + 540) % 360) - 180);
+    if(jobId !== prevJob || tm - prevT > 4000 || dh > 50) passNo++;
+    prevJob = jobId; prevAc = ac; prevT = tm; prevHd = hd;
+    var f = (lastField && yfInField(lat, lon, lastField)) ? lastField : null;
+    if(!f){ for(var i = 0; i < fs.length; i++) if(yfInField(lat, lon, fs[i])){ f = fs[i]; break; } }
+    if(!f){ outside++; return; }
+    lastField = f;
+    var key = f.id + '|' + yfLocalDate(t);
+    var g = groups[key];
+    if(!g) g = groups[key] = { field: f, date: yfLocalDate(t), jobs: {}, crops: {}, pts: [], tonnes: 0, ha: 0, mSum: 0, mHa: 0 };
+    var tha = yr * J.k;
+    g.jobs[J.j.name] = 1;
+    if(J.j.crop) g.crops[J.j.crop] = 1;
+    g.tonnes += tha * dHa; g.ha += dHa;
+    if(mo > 0){ g.mSum += mo * dHa; g.mHa += dHa; }
+    g.pts.push([lat, lon, tha, mo, spd, passNo]);
+  });
+
+  var res = [];
+  Object.keys(groups).forEach(function(key){
+    var g = groups[key];
+    // --- nettoyage pour la carte ---
+    var byPass = {};
+    g.pts.forEach(function(q, i){ (byPass[q[5]] = byPass[q[5]] || []).push(i); });
+    var keep = new Uint8Array(g.pts.length);
+    Object.keys(byPass).forEach(function(k){
+      var ix = byPass[k];
+      for(var i = FILL; i < ix.length - TAIL; i++) keep[ix[i]] = 1;   // remplissage / vidange
+    });
+    var vals = [];
+    g.pts.forEach(function(q, i){ if(keep[i] && q[4] >= 1 && q[2] > 0.05) vals.push(q[2]); else keep[i] = 0; });
+    var med = yfMedian(vals);
+    var mad = yfMedian(vals.map(function(v){ return Math.abs(v - med); })) * 1.4826 || med * 0.1;
+    var lo = Math.max(med * 0.25, med - 3.5 * mad), hi = Math.min(med * 2.5, med + 3.5 * mad);
+    // --- grille ---
+    var ring = g.field.boundary[0], bb = g.field._bb;
+    var lat0 = bb[0], lon0 = bb[1];
+    var mlat = 111320, mlon = 111320 * Math.cos(lat0 * Math.PI / 180);
+    var nx = Math.max(1, Math.ceil((bb[3] - bb[1]) * mlon / STEP)), ny = Math.max(1, Math.ceil((bb[2] - bb[0]) * mlat / STEP));
+    var n = nx * ny, sum = new Float32Array(n), cnt = new Uint16Array(n), msum = new Float32Array(n), mcnt = new Uint16Array(n);
+    var nClean = 0;
+    g.pts.forEach(function(q, i){
+      if(!keep[i] || q[2] < lo || q[2] > hi) return;
+      var cx = Math.floor((q[1] - lon0) * mlon / STEP), cy = Math.floor((q[0] - lat0) * mlat / STEP);
+      if(cx < 0 || cy < 0 || cx >= nx || cy >= ny) return;
+      var c = cy * nx + cx;
+      sum[c] += q[2]; if(cnt[c] < 65535) cnt[c]++;
+      if(q[3] > 0){ msum[c] += q[3]; if(mcnt[c] < 65535) mcnt[c]++; }
+      nClean++;
+    });
+    var inF = new Uint8Array(n);
+    for(var cy = 0; cy < ny; cy++) for(var cx = 0; cx < nx; cx++){
+      var la = lat0 + (cy + 0.5) * STEP / mlat, lo2 = lon0 + (cx + 0.5) * STEP / mlon;
+      inF[cy * nx + cx] = yfInField(la, lo2, g.field) ? 1 : 0;
+    }
+    var V = new Uint8Array(n).fill(255), M = new Uint8Array(n).fill(255), hasM = false;
+    var mean = function(s, c){ return c ? s / c : -1; };
+    for(var c = 0; c < n; c++){
+      if(!inF[c]) continue;
+      var v = mean(sum[c], cnt[c]);
+      if(v < 0){                                            // case vide : moyenne des voisines (au moins 3)
+        var s = 0, k = 0, cy2 = Math.floor(c / nx), cx2 = c % nx;
+        for(var dy = -1; dy <= 1; dy++) for(var dx = -1; dx <= 1; dx++){
+          var xx = cx2 + dx, yy = cy2 + dy;
+          if((dx || dy) && xx >= 0 && yy >= 0 && xx < nx && yy < ny && cnt[yy * nx + xx]){ s += sum[yy * nx + xx] / cnt[yy * nx + xx]; k++; }
+        }
+        if(k >= 3) v = s / k;
+      }
+      if(v >= 0) V[c] = Math.min(254, Math.round(v * 10));
+      var m = mean(msum[c], mcnt[c]);
+      if(m > 0){ M[c] = Math.min(254, Math.round(m * 4)); hasM = true; }
+    }
+    var cells = [];
+    for(var c2 = 0; c2 < n; c2++) if(V[c2] !== 255) cells.push(V[c2] / 10);
+    var sd = 0, cm = 0;
+    if(cells.length){ cm = cells.reduce(function(a, b){ return a + b; }, 0) / cells.length; sd = Math.sqrt(cells.reduce(function(a, b){ return a + (b - cm) * (b - cm); }, 0) / cells.length); }
+    res.push({
+      fieldId: g.field.id, fieldName: g.field.name, date: g.date,
+      jobs: Object.keys(g.jobs), crop: Object.keys(g.crops).join(', '),
+      tonnes: g.tonnes, ha: g.ha, tha: g.ha > 0 ? g.tonnes / g.ha : 0,
+      moist: g.mHa > 0 ? g.mSum / g.mHa : null,
+      nPts: g.pts.length, nClean: nClean,
+      stats: cells.length ? { min: Math.min.apply(null, cells), max: Math.max.apply(null, cells), mean: cm, sd: sd, n: cells.length } : null,
+      grid: { lat0: lat0, lon0: lon0, step: STEP, nx: nx, ny: ny, v: yfB64(V), m: hasM ? yfB64(M) : null }
+    });
+  });
+  res.sort(function(a, b){ return a.date < b.date ? 1 : a.date > b.date ? -1 : a.fieldName.localeCompare(b.fieldName); });
+  return { harvests: res, outside: outside, total: data.points.length };
+}
+
+/* bornes des classes de la legende */
+function yfClassBreaks(values, mode, nCls){
+  nCls = nCls || 5;
+  var s = values.slice().sort(function(a, b){ return a - b; });
+  if(!s.length) return [];
+  var br = [];
+  if(mode === 'fixe'){
+    var step = 1, a = Math.floor(s[0]), b = Math.ceil(s[s.length - 1]);
+    if(b - a > 7) step = Math.ceil((b - a) / 7);
+    for(var x = a + step; x < b; x += step) br.push(x);
+  } else {
+    for(var i = 1; i < nCls; i++) br.push(Math.round(s[Math.floor(i * s.length / nCls)] * 10) / 10);
+    br = br.filter(function(v, i){ return i === 0 || v > br[i - 1]; });
+  }
+  return br;
+}
+/* ---- YF_CORE_END ---- */
+
+/* ============================================================
+   RÉCOLTES (YieldFlo) : import des tâches de rendement et cartes
+   ------------------------------------------------------------
+   YieldFlo (github.com/SK21/YieldFlo) enregistre tout dans
+   Documents\YieldFlo\YieldFlo.db (SQLite, mode WAL : les dernières
+   données sont dans YieldFlo.db-wal tant que l'appli tourne).
+   L'appli lit la base dans le navigateur (sql.js), rattache chaque point
+   GPS au champ dont il tombe dans le contour (Field.kml), et garde par
+   champ et par jour : tonnes, surface, t/ha, humidité, et une grille de
+   rendement (10 m) pour la carte. Seules ces récoltes résumées partent
+   vers GitHub (state.harvests), pas les points bruts.
+   (var et function : renderAll() est appelé plus haut dans le script)
+   ============================================================ */
+var YF_SQLJS = 'https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/';
+var YF_RAMP = ['#d7191c', '#f07c4a', '#fdae61', '#fee08b', '#d9ef8b', '#a6d96a', '#66bd63', '#1a9641'];
+var yfSqlPromise = null;
+var yfDirHandle = null;
+var yfMap = null, yfLayer = null;
+var yfSelId = null;
+var yfLastInfo = '';
+
+function yfLoadSql(){
+  if(!yfSqlPromise){
+    yfSqlPromise = new Promise(function(res, rej){
+      var s = document.createElement('script');
+      s.src = YF_SQLJS + 'sql-wasm.js';
+      s.onload = function(){ initSqlJs({ locateFile: function(f){ return YF_SQLJS + f; } }).then(res, rej); };
+      s.onerror = function(){ yfSqlPromise = null; rej(new Error("Bibliothèque SQLite non chargée (connexion internet ?)")); };
+      document.head.appendChild(s);
+    });
+  }
+  return yfSqlPromise;
+}
+
+function yfSetStatus(on, text){
+  document.getElementById('yfDot').className = 'conn-dot ' + (on ? 'on' : 'off');
+  document.getElementById('yfLabel').textContent = text;
+}
+
+/* lit la base (+ journal WAL) et met à jour state.harvests */
+async function yfImportBytes(dbBytes, walBytes, sourceLabel){
+  var SQL = await yfLoadSql();
+  var bytes = yfApplyWal(dbBytes, walBytes);
+  var data = yfReadDb(SQL, bytes);
+  var fields = Object.values(state.fields);
+  var r = yfBuildHarvests(data, fields, {});
+  if(!Array.isArray(state.harvests)) state.harvests = [];
+  var added = 0, updated = 0;
+  r.harvests.forEach(function(h){
+    var ex = state.harvests.find(function(x){ return x.source === 'YieldFlo' && x.fieldId === h.fieldId && x.date === h.date; });
+    h.source = 'YieldFlo';
+    h.importedAt = new Date().toISOString();
+    if(ex){
+      h.id = ex.id;
+      if(JSON.stringify(Object.assign({}, ex, {importedAt: null})) !== JSON.stringify(Object.assign({}, h, {importedAt: null}))){
+        Object.assign(ex, h); updated++;
+      }
+    } else {
+      h.id = uid();
+      state.harvests.push(h); added++;
+    }
+  });
+  yfLastInfo = sourceLabel + ' : ' + data.jobs.length + ' tâche(s), ' + r.total + ' points'
+    + (r.outside ? ', dont ' + r.outside + ' hors des champs connus' : '')
+    + ' — ' + r.harvests.length + ' récolte(s) par champ et par jour';
+  if(added || updated){ scheduleSave(); }
+  renderHarvests();
+  return {added: added, updated: updated, outside: r.outside, total: r.total};
+}
+
+async function yfReadFromDir(handle){
+  var dir = handle, dbH = null;
+  try{ dbH = await dir.getFileHandle('YieldFlo.db'); }
+  catch(e){
+    try{ dir = await handle.getDirectoryHandle('YieldFlo'); dbH = await dir.getFileHandle('YieldFlo.db'); }   // dossier Documents choisi
+    catch(e2){ throw new Error("YieldFlo.db introuvable dans « " + handle.name + " »"); }
+  }
+  var dbBytes = new Uint8Array(await (await dbH.getFile()).arrayBuffer());
+  var walBytes = null;
+  try{ walBytes = new Uint8Array(await (await (await dir.getFileHandle('YieldFlo.db-wal')).getFile()).arrayBuffer()); }catch(e){}
+  return {db: dbBytes, wal: walBytes};
+}
+
+async function yfRefresh(showToast){
+  if(!yfDirHandle){ toast("Lie d'abord le dossier YieldFlo (Documents\\YieldFlo)"); return; }
+  try{
+    yfSetStatus(true, 'Lecture de YieldFlo.db…');
+    var b = await yfReadFromDir(yfDirHandle);
+    var r = await yfImportBytes(b.db, b.wal, 'Dossier « ' + yfDirHandle.name + ' »');
+    yfSetStatus(true, 'Dossier lié : ' + yfDirHandle.name + ' — lu à ' + new Date().toLocaleTimeString('fr-FR').slice(0, 5));
+    if(showToast) toast(r.added + ' nouvelle(s) récolte(s), ' + r.updated + ' mise(s) à jour');
+  }catch(e){
+    console.error(e);
+    yfSetStatus(false, e.message || String(e));
+    if(showToast) toast(e.message || 'Erreur de lecture YieldFlo');
+  }
+}
+
+async function yfPickDir(){
+  if(!fsApiSupported){ toast("Ce navigateur ne sait pas lier un dossier — utilise l'import manuel de YieldFlo.db."); return; }
+  try{
+    var h = await window.showDirectoryPicker();
+    await idbSet('yfDir', h);
+    yfDirHandle = h;
+    await yfRefresh(true);
+  }catch(e){ if(e.name !== 'AbortError') console.error(e); }
+}
+
+async function yfTryRestoreDir(){
+  if(!fsApiSupported) return;
+  var h = await idbGet('yfDir');
+  if(!h) return;
+  try{
+    var perm = await h.queryPermission({mode: 'read'});
+    if(perm === 'granted'){ yfDirHandle = h; await yfRefresh(false); }
+    else {
+      yfSetStatus(false, 'Dossier « ' + h.name + ' » lié précédemment — clique pour reconnecter');
+      var btn = document.getElementById('btnYfPick');
+      btn.textContent = 'Reconnecter';
+      btn.onclick = async function(){
+        try{ if(await h.requestPermission({mode: 'read'}) === 'granted'){ yfDirHandle = h; btn.textContent = 'Lier le dossier YieldFlo'; btn.onclick = yfPickDir; await yfRefresh(true); } }
+        catch(e){ console.error(e); }
+      };
+    }
+  }catch(e){ console.warn('Dossier YieldFlo invalide', e); }
+}
+
+async function yfImportFiles(files){
+  var dbF = files.find(function(f){ return /\.db$/i.test(f.name); });
+  var walF = files.find(function(f){ return /\.db-wal$/i.test(f.name); });
+  if(!dbF){ toast('Choisis le fichier YieldFlo.db (et YieldFlo.db-wal s\'il existe)'); return; }
+  try{
+    var r = await yfImportBytes(new Uint8Array(await dbF.arrayBuffer()), walF ? new Uint8Array(await walF.arrayBuffer()) : null, dbF.name);
+    toast(r.added + ' nouvelle(s) récolte(s), ' + r.updated + ' mise(s) à jour');
+  }catch(e){ console.error(e); toast('Lecture impossible : ' + (e.message || e)); }
+}
+
+/* ---------- rendu : liste ---------- */
+function yfFmt(v, d){ return (v == null || !isFinite(v)) ? '—' : v.toFixed(d).replace('.', ','); }
+
+function renderHarvests(){
+  var list = document.getElementById('yfList');
+  if(!list || typeof YF_RAMP === 'undefined') return;   // appel de renderAll() avant l'initialisation de ce bloc
+  var hs = (state.harvests || []).slice().sort(function(a, b){ return a.date < b.date ? 1 : a.date > b.date ? -1 : (a.fieldName || '').localeCompare(b.fieldName || ''); });
+  document.getElementById('countHarv').textContent = hs.length || '';
+  document.getElementById('yfInfo').textContent = yfLastInfo || '';
+  if(!hs.length){
+    list.innerHTML = '<div class="empty-note">Aucune récolte importée. Lie le dossier <code>Documents\\YieldFlo</code> de la tablette de la moissonneuse, ou importe <code>YieldFlo.db</code>.</div>';
+    yfShowMap(null);
+    return;
+  }
+  list.innerHTML = '<table class="ledger"><thead><tr><th>Date</th><th>Champ</th><th>Culture</th><th style="text-align:right">Surface</th><th style="text-align:right">Tonnes</th><th style="text-align:right">t/ha</th><th style="text-align:right">Humidité</th><th></th></tr></thead><tbody>'
+    + hs.map(function(h){
+      var f = state.fields[h.fieldId];
+      return '<tr' + (h.id === yfSelId ? ' class="yf-sel"' : '') + '>'
+        + '<td>' + formatDateFr(h.date) + '</td>'
+        + '<td>' + escapeHtml(f ? f.name : (h.fieldName || '?')) + '</td>'
+        + '<td>' + escapeHtml(h.crop || '') + '</td>'
+        + '<td style="text-align:right">' + yfFmt(h.ha, 2) + ' ha</td>'
+        + '<td style="text-align:right">' + yfFmt(h.tonnes, 1) + '</td>'
+        + '<td style="text-align:right"><b>' + yfFmt(h.tha, 2) + '</b></td>'
+        + '<td style="text-align:right">' + (h.moist != null ? yfFmt(h.moist, 1) + ' %' : '—') + '</td>'
+        + '<td class="row-actions" style="white-space:nowrap">'
+        + '<button class="btn small" data-yf-map="' + h.id + '">Carte</button>'
+        + '<button class="btn small" data-yf-int="' + h.id + '" title="Préremplir une intervention Récolte">→ Intervention</button>'
+        + '<button class="btn small danger" data-yf-del="' + h.id + '" title="Retirer cette récolte">✕</button>'
+        + '</td></tr>';
+    }).join('') + '</tbody></table>';
+  list.querySelectorAll('[data-yf-map]').forEach(function(b){ b.onclick = function(){ yfSelId = b.dataset.yfMap; renderHarvests(); }; });
+  list.querySelectorAll('[data-yf-int]').forEach(function(b){ b.onclick = function(){ yfToIntervention(b.dataset.yfInt); }; });
+  list.querySelectorAll('[data-yf-del]').forEach(function(b){ b.onclick = function(){
+    var h = state.harvests.find(function(x){ return x.id === b.dataset.yfDel; });
+    if(!h || !confirm('Retirer la récolte du ' + formatDateFr(h.date) + ' sur ' + (h.fieldName || '?') + ' ?\n(Elle reviendra si tu relis la même base YieldFlo.)')) return;
+    state.harvests = state.harvests.filter(function(x){ return x !== h; });
+    if(yfSelId === h.id) yfSelId = null;
+    scheduleSave(); renderHarvests();
+  }; });
+  if(!yfSelId || !hs.some(function(h){ return h.id === yfSelId; })) yfSelId = hs[0].id;
+  yfShowMap(hs.find(function(h){ return h.id === yfSelId; }));
+}
+
+/* ---------- carte ---------- */
+function yfColors(n){
+  if(n <= 1) return [YF_RAMP[YF_RAMP.length - 1]];
+  var out = [];
+  for(var i = 0; i < n; i++) out.push(YF_RAMP[Math.round(i * (YF_RAMP.length - 1) / (n - 1))]);
+  return out;
+}
+function yfClassOf(v, br){ var i = 0; while(i < br.length && v >= br[i]) i++; return i; }
+
+/* cases de la grille d'une récolte : [{la, lo, v}] (v = t/ha ou % d'humidité) */
+function yfCells(h, what){
+  var g = h.grid, raw = yfUnB64(what === 'hum' ? g.m : g.v), div = what === 'hum' ? 4 : 10;
+  var mlat = 111320, mlon = 111320 * Math.cos(g.lat0 * Math.PI / 180);
+  var dLa = g.step / mlat, dLo = g.step / mlon, out = [];
+  for(var c = 0; c < raw.length; c++){
+    if(raw[c] === 255) continue;
+    var cx = c % g.nx, cy = Math.floor(c / g.nx);
+    out.push({la: g.lat0 + cy * dLa, lo: g.lon0 + cx * dLo, dLa: dLa, dLo: dLo, v: raw[c] / div});
+  }
+  return out;
+}
+
+function yfInitMap(){
+  if(yfMap || typeof L === 'undefined') return;
+  yfMap = L.map('yfMap', {preferCanvas: true}).setView([46.7, 1.7], 6);
+  var osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {attribution: '&copy; OpenStreetMap contributors', maxZoom: 19});
+  var sat = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {attribution: 'Imagerie &copy; Esri', maxZoom: 19});
+  sat.addTo(yfMap);
+  L.control.layers({'Photo aérienne': sat, 'Plan': osm}, null, {position: 'topright'}).addTo(yfMap);
+  yfLayer = L.layerGroup().addTo(yfMap);
+}
+
+function yfCurrent(){ return (state.harvests || []).find(function(h){ return h.id === yfSelId; }) || null; }
+
+function yfShowMap(h){
+  var panel = document.getElementById('yfMapPanel');
+  if(!panel) return;
+  if(!h){ panel.style.display = 'none'; return; }
+  panel.style.display = '';
+  yfInitMap();
+  if(!yfMap) return;
+  var whatSel = document.getElementById('yfWhat');
+  whatSel.querySelector('option[value="hum"]').disabled = !h.grid.m;
+  if(!h.grid.m) whatSel.value = 'rdt';
+  var what = whatSel.value, mode = document.getElementById('yfClasses').value;
+  var f = state.fields[h.fieldId];
+  document.getElementById('yfMapTitle').textContent = (f ? f.name : h.fieldName) + ' — ' + formatDateFr(h.date) + (h.crop ? ' — ' + h.crop : '');
+  var cells = yfCells(h, what);
+  var br = yfClassBreaks(cells.map(function(c){ return c.v; }), mode, 5);
+  var cols = yfColors(br.length + 1);
+  yfLayer.clearLayers();
+  var rend = L.canvas({padding: 0.2});
+  cells.forEach(function(c){
+    L.rectangle([[c.la, c.lo], [c.la + c.dLa, c.lo + c.dLo]], {renderer: rend, stroke: false, fillColor: cols[yfClassOf(c.v, br)], fillOpacity: 0.85})
+      .bindTooltip(yfFmt(c.v, 1) + (what === 'hum' ? ' %' : ' t/ha')).addTo(yfLayer);
+  });
+  if(f && f.boundary) f.boundary.forEach(function(r){ L.polygon(r, {color: '#ffffff', weight: 2, fill: false}).addTo(yfLayer); });
+  var bounds = f && f.boundary && f.boundary.length ? f.boundary[0] : cells.map(function(c){ return [c.la, c.lo]; });
+  if(bounds.length) yfMap.fitBounds(bounds, {padding: [16, 16]});
+  setTimeout(function(){ yfMap.invalidateSize(); }, 50);
+  // légende
+  var unit = what === 'hum' ? '%' : 't/ha';
+  var counts = new Array(br.length + 1).fill(0);
+  cells.forEach(function(c){ counts[yfClassOf(c.v, br)]++; });
+  var cellHa = h.grid.step * h.grid.step / 10000;
+  var leg = '';
+  for(var i = br.length; i >= 0; i--){
+    var lab = i === br.length ? '≥ ' + yfFmt(br[i - 1] != null ? br[i - 1] : 0, 1) : (i === 0 ? '< ' + yfFmt(br[0], 1) : yfFmt(br[i - 1], 1) + ' – ' + yfFmt(br[i], 1));
+    if(!br.length) lab = 'toutes';
+    leg += '<div class="yf-leg-row"><span class="yf-sw" style="background:' + cols[i] + '"></span><span>' + lab + ' ' + unit + '</span><span class="yf-leg-ha">' + yfFmt(counts[i] * cellHa, 2) + ' ha</span></div>';
+  }
+  document.getElementById('yfLegend').innerHTML = leg;
+  var st = h.stats;
+  document.getElementById('yfStats').innerHTML =
+      '<div><span>Surface récoltée</span><b>' + yfFmt(h.ha, 2) + ' ha</b></div>'
+    + '<div><span>Récolte</span><b>' + yfFmt(h.tonnes, 1) + ' t</b></div>'
+    + '<div><span>Rendement moyen</span><b>' + yfFmt(h.tha, 2) + ' t/ha</b></div>'
+    + (st ? '<div><span>Mini / maxi (carte)</span><b>' + yfFmt(st.min, 1) + ' / ' + yfFmt(st.max, 1) + ' t/ha</b></div>'
+          + '<div><span>Écart-type</span><b>' + yfFmt(st.sd, 2) + ' t/ha (' + yfFmt(st.mean > 0 ? st.sd / st.mean * 100 : 0, 0) + ' %)</b></div>' : '')
+    + (h.moist != null ? '<div><span>Humidité moyenne</span><b>' + yfFmt(h.moist, 1) + ' %</b></div>' : '')
+    + '<div><span>Points (gardés pour la carte)</span><b>' + h.nPts + ' (' + h.nClean + ')</b></div>'
+    + '<div><span>Tâches YieldFlo</span><b style="font-weight:500;font-size:12px">' + escapeHtml((h.jobs || []).join(', ')) + '</b></div>';
+}
+
+/* ---------- intervention ---------- */
+function yfToIntervention(id){
+  var h = (state.harvests || []).find(function(x){ return x.id === id; });
+  if(!h) return;
+  if(!state.fields[h.fieldId]){ toast("Le champ de cette récolte n'existe plus dans l'appli"); return; }
+  goToInterventionForm(h.fieldId);
+  var typeSel = document.getElementById('fType');
+  if(getType('Récolte')){ typeSel.value = 'Récolte'; typeSel.dispatchEvent(new Event('change')); }
+  document.getElementById('fDate').value = h.date;
+  document.getElementById('fSurface').value = h.ha.toFixed(2);
+  document.getElementById('fSurface').dispatchEvent(new Event('change'));
+  document.getElementById('fDetails').value = (h.crop ? h.crop + ' — ' : '') + yfFmt(h.tonnes, 1) + ' t — ' + yfFmt(h.tha, 2) + ' t/ha'
+    + (h.moist != null ? ' — ' + yfFmt(h.moist, 1) + ' % hum.' : '') + ' (YieldFlo)';
+}
+
+/* ---------- PDF ---------- */
+function yfPdf(){
+  var h = yfCurrent(); if(!h) return;
+  var what = document.getElementById('yfWhat').value, mode = document.getElementById('yfClasses').value;
+  var f = state.fields[h.fieldId];
+  var cells = yfCells(h, what);
+  var br = yfClassBreaks(cells.map(function(c){ return c.v; }), mode, 5), cols = yfColors(br.length + 1);
+  var g = h.grid, mlat = 111320, mlon = 111320 * Math.cos(g.lat0 * Math.PI / 180);
+  var W = 1400, H = 1000, pad = 30;
+  var wM = g.nx * g.step, hM = g.ny * g.step, sc = Math.min((W - 2 * pad) / wM, (H - 2 * pad) / hM);
+  var ox = (W - wM * sc) / 2, oy = (H - hM * sc) / 2;
+  var X = function(lo){ return ox + (lo - g.lon0) * mlon * sc; }, Y = function(la){ return H - oy - (la - g.lat0) * mlat * sc; };
+  var cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+  var cx = cv.getContext('2d');
+  cx.fillStyle = '#ffffff'; cx.fillRect(0, 0, W, H);
+  var cs = g.step * sc;
+  cells.forEach(function(c){ cx.fillStyle = cols[yfClassOf(c.v, br)]; cx.fillRect(X(c.lo), Y(c.la) - cs, cs + 0.6, cs + 0.6); });
+  if(f && f.boundary){
+    cx.strokeStyle = '#22261e'; cx.lineWidth = 2.5;
+    f.boundary.forEach(function(r){ cx.beginPath(); r.forEach(function(p, i){ i ? cx.lineTo(X(p[1]), Y(p[0])) : cx.moveTo(X(p[1]), Y(p[0])); }); cx.closePath(); cx.stroke(); });
+  }
+  // flèche nord + échelle
+  cx.fillStyle = '#22261e'; cx.font = 'bold 26px sans-serif'; cx.fillText('N', W - 48, 50);
+  cx.beginPath(); cx.moveTo(W - 40, 60); cx.lineTo(W - 50, 90); cx.lineTo(W - 30, 90); cx.closePath(); cx.fill();
+  var sm = wM > 600 ? 200 : 100;
+  cx.fillRect(pad, H - 22, sm * sc, 6); cx.font = '18px sans-serif'; cx.fillText(sm + ' m', pad + sm * sc + 8, H - 14);
+
+  var jsPDF = window.jspdf.jsPDF, doc = new jsPDF({orientation: 'landscape', unit: 'mm', format: 'a4'});
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(16);
+  doc.text('Carte de ' + (what === 'hum' ? 'l\'humidité' : 'rendement') + ' — ' + (f ? f.name : h.fieldName), 12, 14);
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(10.5);
+  doc.text(formatDateFr(h.date) + (h.crop ? ' — ' + h.crop : '') + (state.companyInfo && state.companyInfo.name ? ' — ' + state.companyInfo.name : ''), 12, 20);
+  doc.addImage(cv.toDataURL('image/png'), 'PNG', 12, 25, 196, 140);
+  var y = 30, x0 = 214, unit = what === 'hum' ? '%' : 't/ha';
+  doc.setFont('helvetica', 'bold'); doc.text('Légende (' + unit + ')', x0, y); y += 6;
+  doc.setFont('helvetica', 'normal');
+  var counts = new Array(br.length + 1).fill(0); cells.forEach(function(c){ counts[yfClassOf(c.v, br)]++; });
+  for(var i = br.length; i >= 0; i--){
+    var lab = i === br.length ? '>= ' + yfFmt(br[i - 1] != null ? br[i - 1] : 0, 1) : (i === 0 ? '< ' + yfFmt(br[0], 1) : yfFmt(br[i - 1], 1) + ' - ' + yfFmt(br[i], 1));
+    var rgb = cols[i].match(/\w\w/g).map(function(x){ return parseInt(x, 16); });
+    doc.setFillColor(rgb[0], rgb[1], rgb[2]); doc.rect(x0, y - 3.5, 6, 4.5, 'F');
+    doc.text(lab, x0 + 8, y); doc.text(yfFmt(counts[i] * g.step * g.step / 10000, 2) + ' ha', x0 + 52, y, {align: 'right'});
+    y += 6.5;
+  }
+  y += 4; doc.setFont('helvetica', 'bold'); doc.text('Résumé', x0, y); y += 6; doc.setFont('helvetica', 'normal');
+  var st = h.stats, rows = [
+    ['Surface récoltée', yfFmt(h.ha, 2) + ' ha'], ['Récolte', yfFmt(h.tonnes, 1) + ' t'], ['Rendement moyen', yfFmt(h.tha, 2) + ' t/ha']];
+  if(st){ rows.push(['Mini / maxi', yfFmt(st.min, 1) + ' / ' + yfFmt(st.max, 1)]); rows.push(['Écart-type', yfFmt(st.sd, 2) + ' t/ha']); }
+  if(h.moist != null) rows.push(['Humidité moyenne', yfFmt(h.moist, 1) + ' %']);
+  rows.forEach(function(r){ doc.text(r[0], x0, y); doc.text(r[1], x0 + 72, y, {align: 'right'}); y += 6; });
+  doc.setFontSize(8.5); doc.setTextColor(110);
+  doc.text('Données YieldFlo (capteur de rendement de la moissonneuse), grille de ' + g.step + ' m, points nettoyés (débuts de passe, vitesse, valeurs aberrantes).', 12, 172);
+  doc.text('Tonnages relatifs tant que le capteur n\'est pas calibré par pesée.', 12, 176);
+  doc.save('Rendement_' + (f ? f.name : h.fieldName).replace(/[^\wÀ-ÿ-]+/g, '_') + '_' + h.date + '.pdf');
+}
+
+/* ---------- branchements ---------- */
+(function yfWire(){
+  document.getElementById('btnYfPick').onclick = yfPickDir;
+  document.getElementById('btnYfRefresh').addEventListener('click', function(){ yfRefresh(true); });
+  document.getElementById('btnYfImport').addEventListener('click', function(){ document.getElementById('yfFileInput').click(); });
+  document.getElementById('yfFileInput').addEventListener('change', function(e){
+    if(e.target.files.length) yfImportFiles(Array.from(e.target.files));
+    e.target.value = '';
+  });
+  ['yfWhat', 'yfClasses'].forEach(function(id){ document.getElementById(id).addEventListener('change', function(){ yfShowMap(yfCurrent()); }); });
+  document.getElementById('btnYfPdf').addEventListener('click', yfPdf);
+  document.querySelector('.tab-btn[data-view="recoltes"]').addEventListener('click', function(){
+    setTimeout(function(){ renderHarvests(); if(yfMap) yfMap.invalidateSize(); }, 60);
+  });
+  renderHarvests();
+})();
+
 (async function initConnections(){
   await boxLoadRaw();
   await tryRestoreGithub();
   await tryRestoreDirHandle();
   await tryRestoreLogsDirHandle();
+  await yfTryRestoreDir();
   boxRecomputeStats();
   boxStartAuto();
 })();
