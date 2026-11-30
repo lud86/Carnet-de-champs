@@ -203,7 +203,7 @@ async function selectField(id, keepView) {
   S.yields = (await DB.byField('yields', id)).sort((a, b2) => String(b2.date || b2.year).localeCompare(String(a.date || a.year)));
   S.zones = await DB.get('zones', id) || null;
   S.rx = await DB.get('rx', id) || null;
-  S.bio = await DB.byField('bio', id);
+  S.bio = await DB.byField('bio', id); ndoseState = null;
   map.getSource('cov').setData($('optCov').checked && f.coverage ? { type: 'FeatureCollection', features: f.coverage.map(r => ({ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [r] } })) } : EMPTY);
   if (keepView) { refreshAll(); return; }
   hideGrid();
@@ -541,7 +541,7 @@ function initBio() {
   setBioWindow();
 }
 function setBioWindow() { const [a, b] = bioWindow(bioCamp(), bioStage()); $('bioFrom').value = a; $('bioTo').value = b; }
-$('bioCamp').onchange = () => { setBioWindow(); renderBio(); showBio(); };
+$('bioCamp').onchange = () => { ndoseState = null; setBioWindow(); renderBio(); showBio(); };
 $('bioStage').onchange = () => { setBioWindow(); renderBio(); showBio(); };
 $('bioIdx').onchange = async () => { const b = curBio(); if (b) { b.index = $('bioIdx').value; await DB.put('bio', b); } renderBio(); showBio(); };
 async function loadSamples() { try { const m = await DB.get('meta', 'samples'); S.samples = m ? m.list : []; } catch (e) { S.samples = []; } }
@@ -689,7 +689,89 @@ function renderBio() {
     $('bioRes').innerHTML = `<div class="kpi"><div><b>${fmt(d.mean, 2)}</b><span>kg/m² moyen</span></div><div><b>${fmt(d.p5, 2)}–${fmt(d.p95, 2)}</b><span>plage (5–95 %)</span></div><div><b>${fmt(d.cv * 100, 0)} %</b><span>variabilité (CV)</span></div></div><p class="hint">La carte est aussi disponible dans l'onglet Zones pour créer des zones et une modulation.</p>`;
   } else $('bioRes').innerHTML = '';
   renderSampleLayer();
+  renderNdose();
 }
+
+// ---------- Dose d'azote du colza : bilan du référentiel GREN Nouvelle-Aquitaine (annexe 2.4) ----------
+// X = (Pf + Rf) − (Pi + Ri + M + Fleg + Fass + Mha + Nirr + Xa), Pf = b·y (b = 7 kg N/q, plafond 330), X plafonné à 250 kg N/ha.
+// Pi : Nabs SH = MV SH × 65 ; Nabs EH = MV EH × 50 ; si Nabs SH < Nabs EH (gel) : Pi = Nabs SH + ½(Nabs EH − Nabs SH)/1,35.
+const NDEF = { y: 35, deep: '1', ri: '', fleg: '0', fass: '0', mha: 0, xa: 0, nirr: 0 };
+let ndoseState = null;
+async function ndoseLoad() {
+  const k = `ndose|${S.field.id}|${bioCamp()}`;
+  if (ndoseState && ndoseState.k === k) return ndoseState;
+  let m = null; try { m = await DB.get('meta', k); } catch (e) {}
+  ndoseState = Object.assign({ k }, NDEF, m || {});
+  return ndoseState;
+}
+async function ndoseSave() { try { await DB.put('meta', ndoseState); } catch (e) {} }
+function ndoseTerms(p) {
+  const deep = p.deep === '1', y = +p.y || 0;
+  const Pf = Math.min(7 * y, 330), Rf = deep ? 30 : 15, Ri = p.ri !== '' && Number.isFinite(+p.ri) ? +p.ri : (deep ? 30 : 20), M = deep ? 40 : 20;
+  const Fleg = p.fleg === '1' ? 25 : 0, Fass = p.fass === '1' ? 30 : 0;
+  return { Pf, Rf, Ri, M, Fleg, Fass, Mha: +p.mha || 0, Nirr: +p.nirr || 0, Xa: +p.xa || 0 };
+}
+function mvGrid(stage) {
+  const b = (S.bio || []).find(x => x.camp === bioCamp() && x.stage === stage); if (!b) return null;
+  const cal = bioCal(b.camp, stage, b.index || 'lai'); return cal ? bioGrid(b, cal) : null;
+}
+function ndoseGrid(p) {
+  const sh = mvGrid('SH'); if (!sh) return null;
+  const eh = mvGrid('EH'), T = ndoseTerms(p), n = sh.length;
+  const X = new Float32Array(n).fill(NaN), Pi = new Float32Array(n).fill(NaN);
+  let gel = 0, tot = 0;
+  for (let k = 0; k < n; k++) {
+    if (!S.mask[k] || !Number.isFinite(sh[k])) continue; tot++;
+    const nsh = sh[k] * 65, neh = eh && Number.isFinite(eh[k]) ? eh[k] * 50 : NaN;
+    let pi = nsh;
+    if (Number.isFinite(neh) && nsh < neh) { pi = nsh + 0.5 * (neh - nsh) / 1.35; gel++; }
+    Pi[k] = pi;
+    X[k] = Math.min(250, Math.max(0, T.Pf + T.Rf - (pi + T.Ri + T.M + T.Fleg + T.Fass + T.Mha + T.Nirr + T.Xa)));
+  }
+  return { X, Pi, T, withEH: !!eh, gelShare: tot ? gel / tot : 0 };
+}
+async function renderNdose() {
+  if (!S.field) return;
+  const p = await ndoseLoad();
+  $('ndY').value = p.y; $('ndDeep').value = p.deep; $('ndRi').value = p.ri; $('ndFleg').value = p.fleg; $('ndFass').value = p.fass; $('ndMha').value = p.mha; $('ndXa').value = p.xa; $('ndNirr').value = p.nirr;
+  const r = ndoseGrid(p), T = ndoseTerms(p);
+  $('ndTerms').textContent = `Besoin ${Math.round(T.Pf)} (7 kg N/q × ${p.y} q, plafond 330) + reliquat récolte ${T.Rf} − [azote absorbé + reliquat ${T.Ri} + minéralisation ${T.M}${T.Fleg ? ' + pois ' + T.Fleg : ''}${T.Fass ? ' + légumineuses ' + T.Fass : ''}${T.Mha ? ' + organique passé ' + T.Mha : ''}${T.Xa ? ' + organique ' + T.Xa : ''}${T.Nirr ? ' + irrigation ' + T.Nirr : ''}]`;
+  if (!r) { $('ndRes').innerHTML = `<div class="empty">Il faut la carte de biomasse de <b>sortie d'hiver</b> calée par au moins 3 pesées : c'est elle qui donne l'azote absorbé. L'entrée d'hiver sert à corriger les pertes de feuilles par le gel.</div>`; $('btnNdose').disabled = true; $('btnNdoseRx').disabled = true; return; }
+  const d = C.describe(r.X), dp = C.describe(r.Pi), ha = S.g.cell * S.g.cell / 10000;
+  const total = Array.from(r.X).reduce((s, v) => s + (Number.isFinite(v) ? v * ha : 0), 0);
+  $('ndRes').innerHTML = `<div class="kpi"><div><b>${fmt(d.mean, 0)}</b><span>kg N/ha en moyenne</span></div><div><b>${fmt(d.p5, 0)}–${fmt(d.p95, 0)}</b><span>plage (5–95 %)</span></div><div><b>${fmt(total, 0)}</b><span>kg N pour la parcelle</span></div></div>
+    <p class="hint">Azote absorbé par le colza : ${fmt(dp.mean, 0)} kg N/ha en moyenne. ${r.withEH ? `Correction gel appliquée sur ${Math.round(r.gelShare * 100)} % de la parcelle (biomasse en baisse depuis l'entrée d'hiver).` : 'Pas de biomasse d\'entrée d\'hiver calée : calcul avec la sortie d\'hiver seule.'}</p>`;
+  $('btnNdose').disabled = false; $('btnNdoseRx').disabled = false;
+}
+$('ndForm').oninput = async e => {
+  const p = await ndoseLoad(), map2 = { ndY: 'y', ndDeep: 'deep', ndRi: 'ri', ndFleg: 'fleg', ndFass: 'fass', ndMha: 'mha', ndXa: 'xa', ndNirr: 'nirr' };
+  const k = map2[e.target.id]; if (!k) return;
+  p[k] = e.target.value; clearTimeout(ndoseSave.t); ndoseSave.t = setTimeout(ndoseSave, 400);
+  renderNdose(); if (S.shown && S.shown.kind === 'ndose') showNdose();
+};
+async function showNdose() {
+  const r = ndoseGrid(await ndoseLoad()); if (!r) return;
+  const d = C.describe(r.X), lo = Math.floor(d.p5 / 10) * 10, hi = Math.max(lo + 10, Math.ceil(d.p95 / 10) * 10), fn = v => C.relColor(1 - (v - lo) / (hi - lo));
+  S.shown = { kind: 'ndose' };
+  showGrid(r.X, fn, { title: 'Dose d\'azote colza (kg N/ha)', fn, min: lo, max: hi, d: 0 });
+}
+$('btnNdose').onclick = showNdose;
+// envoi vers la modulation : 4 zones de dose, dose moyenne de chaque zone arrondie à 5 kg
+$('btnNdoseRx').onclick = async () => {
+  const r = ndoseGrid(await ndoseLoad()); if (!r) return;
+  const k = 4, vals = Array.from(r.X).filter((v, i) => S.mask[i]), centers = C.kmeans1d(vals, k);
+  let cls = C.majorityFilter(C.classify(r.X, S.mask, centers), S.g, 2); cls = C.fillGaps(cls, S.mask, S.g);
+  const st = C.zoneStats(cls, r.X, S.g, S.mask);
+  S.zones = { fieldId: S.field.id, src: 'ndose', srcLabel: `Dose d'azote colza ${bioCamp()}`, k, centers, base: cls,
+    defs: centers.map((c, i) => ({ id: i + 1, name: `Zone ${i + 1} · ${Math.round(c / 5) * 5} kg N`, color: C.relColor(1 - i / (k - 1)) })), drawn: [] };
+  await saveZones();
+  const rx = rxState(); rx.type = 'N'; rx.name = rx.name || 'Azote colza'; rx.doses = {};
+  for (let i = 1; i <= k; i++) rx.doses[i] = st[i] && st[i].n ? Math.round(st[i].mean / 5) * 5 : Math.round(centers[i - 1] / 5) * 5;
+  rx.def = Math.round(C.describe(r.X).mean / 5) * 5; rx.min = 0; rx.max = 250;
+  await saveRx(); openTab('modulation'); renderRx(); rxSummary();
+  flash('Carte de modulation azote préparée : vérifiez les doses par zone puis exportez.', 6000);
+};
+
 // saisie d'une pesée sur la carte
 $('btnSample').onclick = () => {
   if (!S.field) return;
