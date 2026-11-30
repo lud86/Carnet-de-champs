@@ -60,9 +60,10 @@ th{font-weight:600;color:var(--mute)}
 #legend.on{display:block}#legend .ramp{height:10px;border-radius:3px;margin:5px 0 2px;width:200px;max-width:100%}
 #legend .ends{display:flex;justify-content:space-between}
 #legend .cls{display:flex;align-items:center;gap:6px;margin-top:3px}
-#drawbar{position:absolute;bottom:10px;left:50%;transform:translateX(-50%);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px;display:none;gap:8px;align-items:center;z-index:3;box-shadow:0 4px 18px rgba(0,0,0,.18);flex-wrap:wrap;max-width:calc(100% - 20px)}
-#drawbar.on{display:flex}#drawbar.on~#legend,body:has(#drawbar.on) #legend{display:none}
-@media(max-width:600px){#drawTxt{display:none}#drawbar{gap:6px;padding:6px}#drawbar .btn.small{padding:4px 8px;font-size:13px}}
+#drawbar{position:absolute;bottom:10px;left:50%;transform:translateX(-50%);width:max-content;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px;display:none;gap:8px;align-items:center;z-index:3;box-shadow:0 4px 18px rgba(0,0,0,.18);flex-wrap:wrap;max-width:calc(100% - 20px)}
+#drawbar.on{display:flex}
+#samplebar{position:absolute;bottom:10px;left:50%;transform:translateX(-50%);width:max-content;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px;display:none;gap:8px;align-items:center;z-index:3;box-shadow:0 4px 18px rgba(0,0,0,.18);flex-wrap:wrap;max-width:calc(100% - 20px)}#samplebar.on{display:flex}body:has(#samplebar.on) #legend{display:none}#drawbar.on~#legend,body:has(#drawbar.on) #legend{display:none}
+@media(max-width:600px){#drawTxt,#sampleTxt{display:none}#samplebar{gap:6px;padding:6px}#drawbar{gap:6px;padding:6px}#drawbar .btn.small{padding:4px 8px;font-size:13px}}
 #basemap{position:absolute;top:10px;right:10px;z-index:2;display:flex;background:var(--bg);border:1px solid var(--line);border-radius:8px;overflow:hidden}
 #basemap button{border:0;background:none;padding:6px 10px;font-size:13px;color:var(--mute);cursor:pointer;min-height:34px}#basemap button.on{background:var(--green);color:light-dark(#fff,#0f1a13)}
 .chk{display:flex;align-items:center;gap:8px;margin:6px 0;color:var(--ink);font-size:14px}.chk input{width:20px;height:20px}
@@ -86,6 +87,7 @@ th{font-weight:600;color:var(--mute)}
     <nav class="tabs" role="tablist">
       <button data-tab="parcelles" class="on">Parcelles</button>
       <button data-tab="satellite">Satellite</button>
+      <button data-tab="biomasse">Biomasse</button>
       <button data-tab="rendement">Rendement</button>
       <button data-tab="zones">Zones</button>
       <button data-tab="modulation">Modulation</button>
@@ -141,6 +143,37 @@ th{font-weight:600;color:var(--mute)}
           <button class="btn ghost" id="btnMean">Calculer</button>
         </div>
         <div class="list" id="sceneList"></div>
+      </div>
+    </section>
+
+    <section class="tab" id="tab-biomasse">
+      <div id="bioNoField" class="empty">Sélectionnez d'abord une parcelle de colza.</div>
+      <div id="bioBody" hidden>
+        <h2>Biomasse du colza</h2>
+        <div class="row">
+          <div style="flex:2 1 170px"><label for="bioCamp">Campagne</label><select id="bioCamp"></select></div>
+          <div><label for="bioStage">Stade</label><select id="bioStage"><option value="EH">Entrée d'hiver</option><option value="SH">Sortie d'hiver</option></select></div>
+        </div>
+        <div class="row">
+          <div><label for="bioFrom">Images du</label><input type="date" id="bioFrom" style="min-height:40px;width:100%;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)"></div>
+          <div><label for="bioTo">au</label><input type="date" id="bioTo" style="min-height:40px;width:100%;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)"></div>
+        </div>
+        <button class="btn" id="btnBio">Chercher l'image et calculer</button>
+        <p class="hint">La plateforme prend l'image Sentinel-2 la plus récente de la période où la parcelle est dégagée, puis calcule le LAI (modèle biophysique de l'ESA, bandes red-edge), le NDRE et le NDVI. Vous pouvez choisir une autre date :</p>
+        <div id="bioCandList" style="display:flex;flex-wrap:wrap;gap:6px"></div>
+        <div id="bioInfo"></div>
+        <label for="bioIdx">Indice utilisé pour la biomasse</label>
+        <select id="bioIdx"><option value="lai">LAI (recommandé)</option><option value="ndre">NDRE</option><option value="ndvi">NDVI</option></select>
+        <h2>Pesées</h2>
+        <p class="hint">Pesées de colza vert au m² (comme pour la réglette azote), faites à quelques jours de l'image. Elles servent à toutes les parcelles de colza du même stade et de la même campagne : visez des zones faibles, moyennes et fortes.</p>
+        <div class="row">
+          <button class="btn ghost" id="btnSample">Ajouter une pesée sur la carte</button>
+          <span class="btn ghost file">Importer un CSV<input type="file" id="inSamples" accept=".csv,.txt"></span>
+        </div>
+        <div class="scroll" id="sampleList"></div>
+        <h2>Calage</h2>
+        <div id="bioCal"></div>
+        <div id="bioRes"></div>
       </div>
     </section>
 
@@ -212,6 +245,9 @@ th{font-weight:600;color:var(--mute)}
     <div id="map"></div>
     <div id="basemap"><button data-b="ortho" class="on">Photo</button><button data-b="osm">Plan</button></div>
     <div id="legend"></div>
+    <div id="samplebar" class="drawbar2"><span id="sampleTxt"></span>
+      <input type="text" inputmode="decimal" id="sampleKg" placeholder="kg/m²" style="width:90px;min-height:34px;padding:4px 8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)">
+      <button class="btn small" id="sampleOk">Enregistrer</button><button class="btn small ghost" id="sampleCancel">Annuler</button></div>
     <div id="drawbar"><span id="drawTxt">Touchez la carte pour placer les points</span>
       <select id="drawTarget" style="width:auto;min-height:34px;font-size:14px"></select>
       <button class="btn small" id="drawOk">Terminer</button><button class="btn small ghost" id="drawUndo">Annuler le point</button><button class="btn small danger" id="drawCancel">Abandonner</button></div>

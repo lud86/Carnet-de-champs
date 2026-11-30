@@ -14,7 +14,7 @@ const DB = {
   db: null,
   open() {
     return new Promise((res, rej) => {
-      const r = indexedDB.open('cartoplaine', 2);
+      const r = indexedDB.open('cartoplaine', 3);
       r.onupgradeneeded = e => {
         const d = r.result;
         if (e.oldVersion < 1) {
@@ -25,6 +25,7 @@ const DB = {
           d.createObjectStore('rx', { keyPath: 'fieldId' });
         }
         if (e.oldVersion < 2) d.createObjectStore('meta', { keyPath: 'k' });
+        if (e.oldVersion < 3) d.createObjectStore('bio', { keyPath: 'key' }).createIndex('fieldId', 'fieldId');
       };
       r.onsuccess = () => { DB.db = r.result; res(); };
       r.onerror = () => rej(r.error);
@@ -88,6 +89,8 @@ mapReady.then(() => {
   map.addLayer({ id: 'field-sel', type: 'line', source: 'fields', filter: ['==', ['get', 'id'], ''], paint: { 'line-color': '#e0a526', 'line-width': 3 } });
   map.addSource('zdrawn', { type: 'geojson', data: EMPTY });
   map.addLayer({ id: 'zdrawn', type: 'line', source: 'zdrawn', paint: { 'line-color': ['get', 'color'], 'line-width': 2.5, 'line-dasharray': [2, 1] } });
+  map.addSource('samples', { type: 'geojson', data: EMPTY });
+  map.addLayer({ id: 'samples', type: 'circle', source: 'samples', paint: { 'circle-radius': 6, 'circle-color': '#e0a526', 'circle-stroke-color': '#16201a', 'circle-stroke-width': 2 } });
   map.addSource('draw', { type: 'geojson', data: EMPTY });
   map.addLayer({ id: 'draw-fill', type: 'fill', source: 'draw', filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'fill-color': '#2b6cb0', 'fill-opacity': 0.2 } });
   map.addLayer({ id: 'draw-line', type: 'line', source: 'draw', paint: { 'line-color': '#2b6cb0', 'line-width': 2 } });
@@ -105,6 +108,7 @@ document.querySelectorAll('#basemap button').forEach(b => b.onclick = () => {
 
 function onMapClick(e) {
   if (S.drawing) { S.drawing.pts.push([e.lngLat.lng, e.lngLat.lat]); renderDraw(); return; }
+  if (S.sampling) { sampleAt(e.lngLat.lng, e.lngLat.lat); return; }
   const f = map.queryRenderedFeatures(e.point, { layers: ['fields-fill'] })[0];
   if (f && (!S.field || f.properties.id !== S.field.id)) selectField(f.properties.id);
 }
@@ -145,6 +149,7 @@ function openTab(t) {
   document.querySelectorAll('section.tab').forEach(x => x.classList.toggle('on', x.id === 'tab-' + t));
   if (t === 'zones') { renderZones(); if (S.zones) showZones(); }
   if (t === 'modulation') { renderRx(); }
+  if (t === 'biomasse') { renderBio(); showBio(); }
 }
 
 // ---------- Parcelles ----------
@@ -181,6 +186,7 @@ $('fieldSel').onchange = () => $('fieldSel').value ? selectField($('fieldSel').v
 async function deleteField(id) {
   for (const s of await DB.byField('scenes', id)) await DB.del('scenes', s.key);
   for (const y of await DB.byField('yields', id)) await DB.del('yields', y.id);
+  for (const b of await DB.byField('bio', id)) await DB.del('bio', b.key);
   await DB.del('zones', id); await DB.del('rx', id); await DB.del('fields', id);
   if (S.field && S.field.id === id) { S.field = null; hideGrid(); }
   await loadFields(); refreshAll();
@@ -197,6 +203,7 @@ async function selectField(id, keepView) {
   S.yields = (await DB.byField('yields', id)).sort((a, b2) => String(b2.date || b2.year).localeCompare(String(a.date || a.year)));
   S.zones = await DB.get('zones', id) || null;
   S.rx = await DB.get('rx', id) || null;
+  S.bio = await DB.byField('bio', id);
   map.getSource('cov').setData($('optCov').checked && f.coverage ? { type: 'FeatureCollection', features: f.coverage.map(r => ({ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [r] } })) } : EMPTY);
   if (keepView) { refreshAll(); return; }
   hideGrid();
@@ -205,7 +212,7 @@ async function selectField(id, keepView) {
   if (last) showScene(last);
 }
 function refreshAll() {
-  renderFieldList(); renderFieldInfo(); renderSat(); renderYields(); renderZones(); renderRx(); renderDrawnOutlines();
+  renderFieldList(); renderFieldInfo(); renderSat(); renderBio(); renderYields(); renderZones(); renderRx(); renderDrawnOutlines();
 }
 function renderFieldInfo() {
   const f = S.field;
@@ -313,7 +320,7 @@ function download(name, data, type) {
 }
 const TA = { Float32Array, Float64Array, Int16Array, Uint8Array };
 $('btnBackup').onclick = async () => {
-  const out = {}; for (const s of ['fields', 'scenes', 'yields', 'zones', 'rx']) out[s] = await DB.all(s);
+  const out = {}; for (const s of ['fields', 'scenes', 'yields', 'zones', 'rx', 'bio', 'meta']) out[s] = await DB.all(s);
   const json = JSON.stringify({ app: 'cartoplaine', v: 1, date: new Date().toISOString(), data: out }, (k, v) => ArrayBuffer.isView(v) ? { __ta: v.constructor.name, d: Array.from(v, x => Number.isFinite(x) ? x : null) } : v);
   download(`cartoplaine-${new Date().toISOString().slice(0, 10)}.json`, json, 'application/json');
 };
@@ -346,8 +353,8 @@ function initSatControls() {
 }
 $('satYear').onchange = renderSat;
 
-async function stacSearch(src, bbox, year, maxCloud) {
-  const body = { collections: [src.collection], bbox, datetime: `${year}-01-01T00:00:00Z/${year}-12-31T23:59:59Z`, limit: 200, query: { 'eo:cloud_cover': { lt: +maxCloud } } };
+async function stacSearch(src, bbox, year, maxCloud, range) {
+  const body = { collections: [src.collection], bbox, datetime: range || `${year}-01-01T00:00:00Z/${year}-12-31T23:59:59Z`, limit: 200, query: { 'eo:cloud_cover': { lt: +maxCloud } } };
   if (src === SRC.L) body.query.platform = { in: ['landsat-8', 'landsat-9'] };
   let url = src.search, items = [], opts = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
   for (let page = 0; page < 6 && url; page++) {
@@ -516,6 +523,216 @@ $('btnMean').onclick = async () => {
   await DB.put('scenes', sc);
   S.scenes = S.scenes.filter(s => s.key !== sc.key).concat(sc).sort((p, q) => p.date.localeCompare(q.date));
   showScene(sc);
+};
+
+
+// ---------- Biomasse du colza (entrée et sortie d'hiver) ----------
+const STAGE = { EH: "entrée d'hiver", SH: "sortie d'hiver" };
+const S2B = ['green', 'red', 'rededge1', 'rededge2', 'rededge3', 'nir08', 'swir16', 'swir22', 'nir', 'scl'];
+const IDX = { lai: { label: 'LAI (ESA)', d: 2 }, ndre: { label: 'NDRE', d: 3 }, ndvi: { label: 'NDVI', d: 3 } };
+S.bio = []; S.samples = []; S.sampling = false;
+function bioCamp() { return +$('bioCamp').value; }
+function bioStage() { return $('bioStage').value; }
+function bioWindow(camp, stage) { return stage === 'EH' ? [`${camp - 1}-11-10`, `${camp - 1}-12-20`] : [`${camp}-01-15`, `${camp}-03-05`]; }
+function initBio() {
+  const now = new Date(), c0 = now.getMonth() >= 7 ? now.getFullYear() + 1 : now.getFullYear();
+  $('bioCamp').innerHTML = Array.from({ length: c0 - 2017 }, (_, i) => c0 - i).map(c => `<option value="${c}">${c - 1}–${c}</option>`).join('');
+  $('bioStage').value = now.getMonth() >= 7 ? 'EH' : 'SH';
+  setBioWindow();
+}
+function setBioWindow() { const [a, b] = bioWindow(bioCamp(), bioStage()); $('bioFrom').value = a; $('bioTo').value = b; }
+$('bioCamp').onchange = () => { setBioWindow(); renderBio(); showBio(); };
+$('bioStage').onchange = () => { setBioWindow(); renderBio(); showBio(); };
+$('bioIdx').onchange = async () => { const b = curBio(); if (b) { b.index = $('bioIdx').value; await DB.put('bio', b); } renderBio(); showBio(); };
+async function loadSamples() { try { const m = await DB.get('meta', 'samples'); S.samples = m ? m.list : []; } catch (e) { S.samples = []; } }
+async function saveSamples() { await DB.put('meta', { k: 'samples', list: S.samples }); }
+const curBio = () => S.field && (S.bio || []).find(b => b.camp === bioCamp() && b.stage === bioStage());
+
+// Lit les 10 bandes d'une image Sentinel-2 et calcule LAI, NDRE et NDVI sur la grille de la parcelle
+async function processBio(item) {
+  const A = item.assets, miss = S2B.filter(k => !A[k]);
+  if (miss.length) throw new Error('bandes manquantes : ' + miss.join(', '));
+  const epsg = epsgOf(item, A.red); if (!epsg) throw new Error('projection inconnue');
+  const P = proj4('EPSG:4326', projDef(epsg)), toXY = (lon, lat) => P.forward([lon, lat]);
+  const ras = await Promise.all(S2B.map(k => readWindow(A[k].href, toXY)));
+  if (ras.some(r => !r)) return null;
+  const g = S.g, m = S.mask;
+  const grids = ras.map((r, i) => C.sampleToGrid(r.data, r.info, g, m, toXY, S2B[i] === 'scl' ? undefined : 0));
+  const sc = S2B.map(k => { const b = (A[k]['raster:bands'] || [])[0] || {}; return { s: b.scale ?? 1e-4, o: b.offset ?? (A.red['raster:bands'] === undefined && +(item.properties['s2:processing_baseline'] || 0) >= 4 && !item.properties['earthsearch:boa_offset_applied'] ? -0.1 : 0) }; });
+  const pr = item.properties;
+  const sunZen = Number.isFinite(pr['view:sun_elevation']) ? 90 - pr['view:sun_elevation'] : 65;
+  const sunAz = Number.isFinite(pr['view:sun_azimuth']) ? pr['view:sun_azimuth'] : 165;
+  const viewZen = Number.isFinite(pr['view:incidence_angle']) ? pr['view:incidence_angle'] : Number.isFinite(pr['view:off_nadir']) ? pr['view:off_nadir'] : 5;
+  const viewAz = Number.isFinite(pr['view:azimuth']) ? pr['view:azimuth'] : 105;
+  const n = g.nx * g.ny, lai = new Float32Array(n).fill(NaN), ndre = new Float32Array(n).fill(NaN), ndvi = new Float32Array(n).fill(NaN);
+  let inF = 0, ok = 0;
+  for (let k = 0; k < n; k++) {
+    if (!m[k]) continue; inF++;
+    const q = grids[9][k]; if (!(q === 4 || q === 5)) continue;
+    const r = i => grids[i][k] * sc[i].s + sc[i].o;
+    const b = [r(0), r(1), r(2), r(3), r(4), r(5), r(6), r(7)];
+    if (b.some(v => !Number.isFinite(v))) continue;
+    const b08 = r(8);
+    ndvi[k] = (b08 - b[1]) / (b08 + b[1]);
+    ndre[k] = (b[5] - b[2]) / (b[5] + b[2]);
+    lai[k] = Math.max(0, C.laiS2(b, viewZen, sunZen, sunAz, viewAz));
+    ok++;
+  }
+  return { valid: inF ? ok / inF : 0, lai, ndre, ndvi };
+}
+$('btnBio').onclick = async () => {
+  if (!S.field) return;
+  const btn = $('btnBio'); btn.disabled = true;
+  try {
+    const b = C.bboxOf(S.field.rings), from = $('bioFrom').value, to = $('bioTo').value;
+    status(`Recherche des images Sentinel-2 du ${frDate(from)} au ${frDate(to)}…`);
+    const items = (await stacSearch(SRC.S2, b, null, 80, `${from}T00:00:00Z/${to}T23:59:59Z`)).filter(it => footprintContains(it, b));
+    const best = new Map();
+    for (const it of items) { const k = it.properties.datetime.slice(0, 10); if (!best.has(k) || it.properties['eo:cloud_cover'] < best.get(k).properties['eo:cloud_cover']) best.set(k, it); }
+    const cand = [...best.values()].sort((p, q) => p.properties.datetime.localeCompare(q.properties.datetime));
+    if (!cand.length) throw new Error('aucune image sur cette période');
+    // visibilité de la parcelle sur chaque date (NDVI rapide, gardé dans l'historique)
+    let i = 0; const res = [];
+    for (const it of cand) {
+      i++; status(`Nuages sur la parcelle… ${i}/${cand.length}`, i / cand.length);
+      let sc = S.scenes.find(s => s.id === it.id);
+      if (!sc) { try { sc = await processItem(it, 'S2'); if (sc) { await DB.put('scenes', sc); S.scenes.push(sc); } } catch (e) { console.warn(e); } }
+      if (sc) res.push({ it, valid: sc.valid });
+    }
+    S.scenes.sort((p, q) => p.date.localeCompare(q.date));
+    S.bioCand = { key: `${bioCamp()}|${bioStage()}`, list: res };
+    // meilleure image : la plus récente avec au moins 90 % de la parcelle visible, sinon la plus dégagée
+    const clear = res.filter(r => r.valid >= 0.9);
+    const pick = clear.length ? clear[clear.length - 1] : res.slice().sort((p, q) => q.valid - p.valid)[0];
+    if (!pick || pick.valid < 0.5) throw new Error('pas d\'image assez dégagée sur la parcelle pendant cette période');
+    await computeBio(pick.it);
+  } catch (err) { status(''); flash('Biomasse : ' + err.message, 8000); }
+  btn.disabled = false; renderBio(); renderSat();
+};
+async function computeBio(it) {
+  status(`Calcul du LAI (10 bandes) — image du ${frDate(it.properties.datetime)}…`);
+  const r = await processBio(it);
+  if (!r) throw new Error('image hors de la parcelle');
+  const rec = { key: `${S.field.id}|${bioCamp()}|${bioStage()}`, fieldId: S.field.id, camp: bioCamp(), stage: bioStage(), sceneId: it.id, date: it.properties.datetime, valid: r.valid, index: (curBio() || {}).index || 'lai', lai: r.lai, ndre: r.ndre, ndvi: r.ndvi };
+  await DB.put('bio', rec);
+  S.bio = (S.bio || []).filter(b => b.key !== rec.key).concat(rec);
+  await refreshBioAll();
+  status(''); renderBio(); showBio(); renderZones();
+}
+$('bioCandList').onclick = async e => {
+  const it = e.target.closest('[data-item]'); if (!it || !S.bioCand) return;
+  const c = S.bioCand.list.find(x => x.it.id === it.dataset.item); if (!c) return;
+  try { await computeBio(c.it); } catch (err) { status(''); flash('Biomasse : ' + err.message, 8000); }
+};
+// pesées : toutes parcelles confondues pour une campagne et un stade → une seule relation de calage
+function bioPairs(camp, stage, index) {
+  const out = [];
+  for (const s of S.samples) {
+    if (s.camp !== camp || s.stage !== stage) continue;
+    const f = S.fields.find(x => x.id === s.fieldId); if (!f) continue;
+    const b = s.fieldId === (S.field && S.field.id) ? (S.bio || []).find(x => x.camp === camp && x.stage === stage) : (S.bioAll || []).find(x => x.fieldId === s.fieldId && x.camp === camp && x.stage === stage);
+    if (!b) continue;
+    const x = C.gridAt(b[index], f.g, s.lon, s.lat);
+    if (Number.isFinite(x)) out.push({ s, x });
+  }
+  return out;
+}
+function bioCal(camp, stage, index) {
+  const p = bioPairs(camp, stage, index);
+  if (p.length < 3) return null;
+  const f = C.linfit(p.map(q => q.x), p.map(q => q.s.kg));
+  return f && f.b > 0 ? Object.assign(f, { index }) : null;
+}
+function bioGrid(b, cal) { const src = b[cal.index], out = new Float32Array(src.length).fill(NaN); for (let k = 0; k < src.length; k++) if (Number.isFinite(src[k])) out[k] = Math.max(0, cal.a + cal.b * src[k]); return out; }
+async function refreshBioAll() { S.bioAll = await DB.all('bio'); }
+function showBio() {
+  if (!S.field || !document.querySelector('#tab-biomasse.on')) return;
+  const b = curBio(); if (!b) { hideGrid(); return; }
+  const idx = b.index || 'lai', cal = bioCal(b.camp, b.stage, idx);
+  if (cal) {
+    const grid = bioGrid(b, cal), d = C.describe(grid), lo = d.p5, hi = d.p95 > d.p5 ? d.p95 : d.p5 + 0.1, fn = v => C.relColor((v - lo) / (hi - lo));
+    S.shown = { kind: 'bio' };
+    showGrid(grid, fn, { title: `Biomasse colza ${STAGE[b.stage]} (kg/m² vert)`, fn, min: lo, max: hi, d: 2 });
+  } else {
+    const d = C.describe(b[idx]), lo = idx === 'lai' ? 0 : d.p5, hi = idx === 'lai' ? Math.max(1, d.p95) : d.p95, fn = v => C.relColor((v - lo) / (hi - lo || 1));
+    S.shown = { kind: 'bio' };
+    showGrid(b[idx], fn, { title: `${IDX[idx].label} ${STAGE[b.stage]} ${frDate(b.date)}`, fn, min: lo, max: hi, d: IDX[idx].d });
+  }
+  renderSampleLayer();
+}
+function renderSampleLayer() {
+  if (!map.getSource('samples')) return;
+  const camp = bioCamp(), stage = bioStage();
+  map.getSource('samples').setData({ type: 'FeatureCollection', features: S.samples.filter(s => s.camp === camp && s.stage === stage).map(s => ({ type: 'Feature', properties: { id: s.id }, geometry: { type: 'Point', coordinates: [s.lon, s.lat] } })) });
+}
+function renderBio() {
+  const has = !!S.field;
+  $('bioNoField').hidden = has; $('bioBody').hidden = !has;
+  if (!has) return;
+  const camp = bioCamp(), stage = bioStage(), b = curBio(), idx = b ? (b.index || 'lai') : $('bioIdx').value;
+  $('bioIdx').value = idx;
+  const cl = S.bioCand && S.bioCand.key === `${camp}|${stage}` ? S.bioCand.list : null;
+  $('bioCandList').innerHTML = cl ? cl.map(c => `<button class="btn small ${b && b.sceneId === c.it.id ? '' : 'ghost'}" data-item="${esc(c.it.id)}" ${c.valid < 0.5 ? 'disabled' : ''} title="${Math.round(c.valid * 100)} % de la parcelle visible">${esc(frDate(c.it.properties.datetime))} · ${Math.round(c.valid * 100)} %</button>`).join(' ') : '';
+  if (b) {
+    const d = C.describe(b[idx]);
+    $('bioInfo').innerHTML = `<div class="kpi"><div><b>${frDate(b.date)}</b><span>image Sentinel-2 · ${Math.round(b.valid * 100)} % visible</span></div><div><b>${fmt(d.mean, IDX[idx].d)}</b><span>${IDX[idx].label} moyen</span></div><div><b>${fmt(d.p5, IDX[idx].d)}–${fmt(d.p95, IDX[idx].d)}</b><span>plage (5–95 %)</span></div></div>`;
+  } else $('bioInfo').innerHTML = `<div class="empty">Pas encore d'image pour le stade ${STAGE[stage]} ${camp} sur cette parcelle. Lancez la recherche.</div>`;
+  // pesées et calage
+  const pairs = bioPairs(camp, stage, idx), cal = bioCal(camp, stage, idx);
+  const list = S.samples.filter(s => s.camp === camp && s.stage === stage);
+  $('sampleList').innerHTML = list.length ? `<table><thead><tr><th>Parcelle</th><th>kg/m²</th><th>${esc(IDX[idx].label)}</th><th>Calé</th><th></th></tr></thead><tbody>${list.map(s => { const p = pairs.find(q => q.s === s); const f = S.fields.find(x => x.id === s.fieldId); return `<tr><td>${esc(f ? f.name : '?')}</td><td>${fmt(s.kg, 2)}</td><td>${p ? fmt(p.x, IDX[idx].d) : '–'}</td><td>${cal && p ? fmt(cal.a + cal.b * p.x, 2) : '–'}</td><td><button class="btn small danger" data-del="${esc(s.id)}" aria-label="Supprimer">✕</button></td></tr>`; }).join('')}</tbody></table>` : '<p class="hint">Aucune pesée pour ce stade et cette campagne.</p>';
+  $('bioCal').innerHTML = cal
+    ? `<div class="kpi"><div><b>${cal.n}</b><span>pesées utilisées</span></div><div><b>${fmt(cal.r2, 2)}</b><span>R²</span></div><div><b>± ${fmt(cal.rmse, 2)}</b><span>erreur moyenne (kg/m²)</span></div></div><p class="hint">Biomasse (kg/m² vert) = ${fmt(cal.a, 3)} + ${fmt(cal.b, 3)} × ${esc(IDX[idx].label)}.${cal.r2 < 0.5 ? ' <b class="neg">Relation faible : ajoutez des pesées dans des zones contrastées ou essayez un autre indice.</b>' : ''}</p>`
+    : `<p class="hint">Il faut au moins 3 pesées sur des parcelles qui ont une image pour ce stade (${pairs.length} pour l'instant). En attendant, la carte montre l'indice brut : il donne déjà les zones relatives.</p>`;
+  if (b && cal) {
+    const d = C.describe(bioGrid(b, cal));
+    $('bioRes').innerHTML = `<div class="kpi"><div><b>${fmt(d.mean, 2)}</b><span>kg/m² moyen</span></div><div><b>${fmt(d.p5, 2)}–${fmt(d.p95, 2)}</b><span>plage (5–95 %)</span></div><div><b>${fmt(d.cv * 100, 0)} %</b><span>variabilité (CV)</span></div></div><p class="hint">La carte est aussi disponible dans l'onglet Zones pour créer des zones et une modulation.</p>`;
+  } else $('bioRes').innerHTML = '';
+  renderSampleLayer();
+}
+// saisie d'une pesée sur la carte
+$('btnSample').onclick = () => {
+  if (!S.field) return;
+  S.sampling = true; S.samplePt = null; $('samplebar').classList.add('on'); $('sampleKg').value = '';
+  $('sampleTxt').textContent = 'Touchez l\'endroit de la pesée'; map.getCanvas().style.cursor = 'crosshair';
+  if (window.innerWidth < 760) $('map').scrollIntoView({ behavior: 'smooth' });
+};
+function sampleAt(lon, lat) {
+  S.samplePt = [lon, lat];
+  map.getSource('draw').setData({ type: 'FeatureCollection', features: [{ type: 'Feature', geometry: { type: 'Point', coordinates: [lon, lat] } }] });
+  $('sampleTxt').textContent = 'Biomasse pesée (kg/m² vert)'; $('sampleKg').focus();
+}
+function endSample() { S.sampling = false; $('samplebar').classList.remove('on'); map.getCanvas().style.cursor = ''; map.getSource('draw').setData(EMPTY); }
+$('sampleCancel').onclick = endSample;
+$('sampleOk').onclick = async () => {
+  const kg = parseFloat(String($('sampleKg').value).replace(',', '.'));
+  if (!S.samplePt) { flash('Touchez d\'abord la carte à l\'endroit de la pesée.'); return; }
+  if (!(kg >= 0 && kg < 20)) { flash('Indiquez une biomasse en kg/m² (par exemple 1,2).'); return; }
+  const [lon, lat] = S.samplePt;
+  const f = S.fields.find(x => C.pointInPolygon(lon, lat, x.rings)) || S.field;
+  S.samples.push({ id: 'p' + Date.now().toString(36), fieldId: f.id, camp: bioCamp(), stage: bioStage(), lon, lat, kg, date: new Date().toISOString().slice(0, 10) });
+  await saveSamples(); endSample(); await refreshBioAll(); renderBio(); showBio(); renderZones();
+};
+$('sampleList').onclick = async e => {
+  const id = e.target.dataset.del; if (!id) return;
+  S.samples = S.samples.filter(s => s.id !== id); await saveSamples(); renderBio(); showBio(); renderZones();
+};
+// import CSV des pesées : colonnes latitude, longitude, biomasse (kg/m²)
+$('inSamples').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  try {
+    const { head, rows } = C.parseCsv(await f.text());
+    const la = head.find(h => /^lat/i.test(h)), lo = head.find(h => /^(lon|lng|long)/i.test(h)), kg = head.find(h => /bio|kg|poids|masse/i.test(h));
+    if (!la || !lo || !kg) throw new Error('colonnes attendues : latitude, longitude, biomasse (kg/m²)');
+    let n = 0;
+    for (const r of rows) {
+      if (!Number.isFinite(r[la]) || !Number.isFinite(r[lo]) || !Number.isFinite(r[kg])) continue;
+      const fl = S.fields.find(x => C.pointInPolygon(r[lo], r[la], x.rings)); if (!fl) continue;
+      S.samples.push({ id: 'p' + Date.now().toString(36) + n, fieldId: fl.id, camp: bioCamp(), stage: bioStage(), lon: r[lo], lat: r[la], kg: r[kg], date: new Date().toISOString().slice(0, 10) }); n++;
+    }
+    await saveSamples(); await refreshBioAll(); renderBio(); showBio(); renderZones();
+    flash(`${n} pesée(s) importée(s) pour le stade ${STAGE[bioStage()]} ${bioCamp()}.`);
+  } catch (err) { flash('Pesées : ' + err.message, 8000); }
 };
 
 // ---------- Rendement ----------
@@ -734,6 +951,11 @@ function layersOfField() {
   const L = [];
   for (const s of S.scenes.slice().reverse()) if (s.valid >= 0.8) L.push({ id: 's:' + s.key, label: sceneLabel(s), grid: s.grid, kind: 'ndvi', d: 2 });
   for (const y of S.yields) L.push({ id: 'y:' + y.id, label: yieldLabel(y) + ' (t/ha)', grid: y.grid, kind: 'yield', d: 2 });
+  for (const b of (S.bio || []).slice().sort((p, q) => q.date.localeCompare(p.date))) {
+    const cal = bioCal(b.camp, b.stage, b.index || 'lai');
+    if (cal) L.push({ id: 'b:' + b.key, label: `Biomasse ${STAGE[b.stage]} ${b.camp} (kg/m²)`, grid: bioGrid(b, cal), kind: 'bio', d: 2 });
+    L.push({ id: 'l:' + b.key, label: `LAI ${STAGE[b.stage]} ${b.camp}`, grid: b.lai, kind: 'lai', d: 2 });
+  }
   return L;
 }
 function composeZones(z) {
@@ -1013,9 +1235,10 @@ window.addEventListener('hashchange', handleHash);
 
 // ---------- Démarrage ----------
 (async () => {
-  initSatControls();
+  initSatControls(); initBio();
   try { await DB.open(); } catch (e) { flash('Stockage local indisponible dans ce navigateur.', 10000); return; }
   try { const m = await DB.get('meta', 'carnet'); if (m) { CARNET.data = m.data; CARNET.when = new Date(m.when); } } catch (e) {}
+  await loadSamples(); await refreshBioAll();
   await loadFields();
   refreshAll(); renderCarnet();
   if (carnetCfg()) await syncCarnet(true);

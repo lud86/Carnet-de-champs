@@ -471,6 +471,50 @@
     return s > 0;
   }
 
+  // ---------- Biophysique Sentinel-2 ----------
+  // LAI par le réseau de neurones du processeur biophysique S2 de l'ESA (SNAP S2ToolBox, version publiée par Sentinel Hub).
+  // Entrées : réflectances 0–1 de B03, B04, B05, B06, B07, B8A, B11, B12 et angles en degrés.
+  const LAI_W = [
+    [4.96238030555279, -0.023406878966470, 0.921655164636366, 0.135576544080099, -1.938331472397950, -3.342495816122680, 0.902277648009576, 0.205363538258614, -0.040607844721716, -0.083196409727092, 0.260029270773809, 0.284761567218845],
+    [1.416008443981500, -0.132555480856684, -0.139574837333540, -1.014606016898920, -1.330890038649270, 0.031730624503341, -1.433583541317050, -0.959637898574699, 1.133115706551000, 0.216603876541632, 0.410652303762839, 0.064760155543506],
+    [1.075897047213310, 0.086015977724868, 0.616648776881434, 0.678003876446556, 0.141102398644968, -0.096682206883546, -1.128832638862200, 0.302189102741375, 0.434494937299725, -0.021903699490589, -0.228492476802263, -0.039460537589826],
+    [1.533988264655420, -0.109366593670404, -0.071046262972729, 0.064582411478320, 2.906325236823160, -0.673873108979163, -3.838051868280840, 1.695979344531530, 0.046950296081713, -0.049709652688365, 0.021829545430994, 0.057483827104091],
+    [3.024115930757230, -0.089939416159969, 0.175395483106147, -0.081847329172620, 2.219895367487790, 1.713873975136850, 0.713069186099534, 0.138970813499201, -0.060771761518025, 0.124263341255473, 0.210086140404351, -0.183878138700341]
+  ];
+  const LAI_L2 = [1.096963107077220, -1.500135489728730, -0.096283269121503, -0.194935930577094, -0.352305895755591, 0.075107415847473];
+  const LAI_NORM = [[0, 0.253061520471542], [0, 0.290393577911328], [0, 0.305398915248555], [0.006637972542253, 0.608900395797889], [0.013972727018939, 0.753827384322927], [0.026690138082061, 0.782011770669178], [0.016388074192258, 0.493761397883092], [0, 0.493025984460231]];
+  const nrm = (v, a, b) => 2 * (v - a) / (b - a) - 1;
+  const tansig = x => 2 / (1 + Math.exp(-2 * x)) - 1;
+  // b = [B03, B04, B05, B06, B07, B8A, B11, B12] ; angles : zénith vue, zénith soleil, azimut soleil, azimut vue
+  function laiS2(b, viewZen, sunZen, sunAz, viewAz) {
+    const x = b.map((v, i) => nrm(v, LAI_NORM[i][0], LAI_NORM[i][1]));
+    x.push(nrm(Math.cos(viewZen * RAD), 0.918595400582046, 1), nrm(Math.cos(sunZen * RAD), 0.342022871159208, 0.936206429175402), Math.cos((sunAz - viewAz) * RAD));
+    let out = LAI_L2[0];
+    for (let n = 0; n < 5; n++) { const w = LAI_W[n]; let s = w[0]; for (let i = 0; i < 11; i++) s += w[i + 1] * x[i]; out += LAI_L2[n + 1] * tansig(s); }
+    return 0.5 * (out + 1) * (14.4675094548151 - 0.000319182538301) + 0.000319182538301;
+  }
+  // Régression linéaire y = a + b·x, avec R² et erreur quadratique moyenne
+  function linfit(xs, ys) {
+    const n = xs.length; if (n < 2) return null;
+    const mx = xs.reduce((s, v) => s + v, 0) / n, my = ys.reduce((s, v) => s + v, 0) / n;
+    let sxy = 0, sxx = 0, syy = 0;
+    for (let i = 0; i < n; i++) { sxy += (xs[i] - mx) * (ys[i] - my); sxx += (xs[i] - mx) ** 2; syy += (ys[i] - my) ** 2; }
+    if (!sxx) return null;
+    const b = sxy / sxx, a = my - b * mx;
+    let se = 0; for (let i = 0; i < n; i++) se += (ys[i] - (a + b * xs[i])) ** 2;
+    return { a, b, n, r2: syy ? 1 - se / syy : 0, rmse: Math.sqrt(se / n) };
+  }
+  // valeur moyenne d'une grille autour d'un point (3 × 3 cellules)
+  function gridAt(grid, g, lon, lat) {
+    const i0 = Math.floor((lon - g.west) / g.dLon), j0 = Math.floor((g.north - lat) / g.dLat);
+    let s = 0, n = 0;
+    for (let j = j0 - 1; j <= j0 + 1; j++) for (let i = i0 - 1; i <= i0 + 1; i++) {
+      if (i < 0 || j < 0 || i >= g.nx || j >= g.ny) continue;
+      const v = grid[j * g.nx + i]; if (Number.isFinite(v)) { s += v; n++; }
+    }
+    return n ? s / n : NaN;
+  }
+
   // ---------- Couleurs ----------
   function ramp(stops) {
     return t => {
@@ -493,7 +537,7 @@
     pointInRing, pointInPolygon, bboxOf, polygonAreaHa, makeGrid, cellCenter, gridMask, cellOf, sampleToGrid,
     finite, quantile, describe, kmeans1d, classify, majorityFilter, fillGaps, burnPolygon, zoneStats,
     guessYieldAttr, guessUnitFactor, parseCsv, cleanYield, idwToGrid, gridToRects, writeShapefile, isClockwise,
-    ndviColor, relColor, classColor, DRAWN
+    ndviColor, relColor, classColor, DRAWN, laiS2, linfit, gridAt
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = Core; else root.Core = Core;
 })(typeof self !== 'undefined' ? self : this);
