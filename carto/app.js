@@ -1527,6 +1527,7 @@ $('btnPreco').onclick = async () => {
 
 // ---------- Serveur de cartes (Cloudflare R2, rempli chaque nuit par GitHub Actions) ----------
 const SRV = { index: null, err: null, peaks: new Map(), years: new Map() };
+const SRV_DEFAULT_URL = 'https://pub-a62036867548469081c4e2e3e2b5b663.r2.dev'; // adresse publique du bucket carto-plaine
 function srvCfg() { try { const c = JSON.parse(localStorage.getItem('cp-server') || 'null'); return c && c.url && c.key ? c : null; } catch (e) { return null; } }
 async function srvGet(path) {
   const c = srvCfg(); if (!c) throw new Error('serveur non configuré');
@@ -1599,7 +1600,7 @@ async function srvLoadYear(year) {
 }
 function renderServer() {
   const c = srvCfg(), ix = SRV.index;
-  $('srvUrl').value = c ? c.url : ''; $('srvKey').value = c ? c.key : '';
+  $('srvUrl').value = c ? c.url : SRV_DEFAULT_URL; $('srvKey').value = c ? c.key : '';
   let h = '';
   if (!c) h = 'Pas encore de serveur : les images sont calculées dans ce navigateur, parcelle par parcelle.';
   else if (SRV.err) h = `<span class="neg">${esc(SRV.err)}</span>`;
