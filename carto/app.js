@@ -822,7 +822,7 @@ let pendingYield = null;
 $('inYield').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
   try {
-    if (/\.jddm$/i.test(f.name) || (/\.zip$/i.test(f.name) && Object.keys((await JSZip.loadAsync(f)).files).some(n => /(^|\/)adm\/Catalog\.adm$/i.test(n)))) { await importAdm(f); return; }
+    if (/\.jddm$/i.test(f.name) || (/\.zip$/i.test(f.name) && Object.keys((await JSZip.loadAsync(f)).files).some(n => /(^|\/)adm\/Catalog\.adm$|(^|\/)index\.vy1$|\.tlo$/i.test(n)))) { await importAdm(f); return; }
     status('Lecture du fichier…');
     let rows = [];
     if (/\.(csv|txt)$/i.test(f.name)) {
@@ -899,7 +899,7 @@ const CROP_FR = { Rapeseed: ['Colza', 9], Canola: ['Colza', 9], Wheat: ['Blé', 
 const cropFr = c => CROP_FR[c] || [c || '', NaN];
 let pendingAdm = null;
 async function importAdm(file) {
-  status('Ouverture du fichier ADAPT…', 0);
+  status('Ouverture du fichier de la moissonneuse…', 0);
   const ops = await new Promise((res, rej) => {
     const w = new Worker('adm.js'), out = [];
     w.onmessage = e => {
@@ -910,7 +910,7 @@ async function importAdm(file) {
       else if (m.type === 'error') { w.terminate(); rej(new Error(m.message)); }
     };
     w.onerror = e => { w.terminate(); rej(new Error(e.message || 'lecteur ADAPT')); };
-    w.postMessage({ file });
+    w.postMessage({ file, centroids: S.fields.map(fl => { const b = C.bboxOf(fl.rings); return [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2]; }) });
   });
   if (!ops.length) throw new Error('aucun point de récolte dans ce fichier');
   status('Rapprochement avec les parcelles…');

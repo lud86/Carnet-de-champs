@@ -42,7 +42,10 @@ onmessage = async e => {
     const zip = await JSZip.loadAsync(e.data.file);
     const find = re => Object.keys(zip.files).filter(n => re.test(n));
     const catName = find(/(^|\/)adm\/Catalog\.adm$/i)[0];
-    if (!catName) throw new Error('pas de dossier adm/Catalog.adm : ce n\'est pas un export ADAPT');
+    if (!catName) {
+      if (find(/(^|\/)index\.vy1$/i).length || find(/\.tlo$/i).length) { await readCn1(zip, e.data.centroids || []); return; }
+      throw new Error('ni export ADAPT (adm/Catalog.adm) ni dossier CN1 (index.vy1)');
+    }
     const root = catName.replace(/Catalog\.adm$/i, '');
     // Catalogue : parcelles (14), exploitations (13), produits/cultures (25 et 5)
     setBuf(await zip.file(catName).async('uint8array'));
@@ -167,4 +170,78 @@ function readOp(u8) {
     if (Number.isFinite(ts) && ts > 946684800) { if (ts < t0) t0 = ts; if (ts > t1) t1 = ts; }
   }
   return { n, off, lon: lon.slice(0, n), lat: lat.slice(0, n), wet: wet.slice(0, n), moist: moist.slice(0, n), speed: speed.slice(0, n), heading: heading.slice(0, n), t0: Number.isFinite(t0) ? t0 : null, t1: Number.isFinite(t1) ? t1 : null, massKg, areaM2, moistMean: mW ? mSum / mW : NaN };
+}
+
+
+// ---------- Dossier CN1 brut (Case IH Pro 700 / New Holland IntelliView IV) ----------
+// Format décodé en le comparant, point par point, à l'export ADAPT de la même carte. Enregistrements « CNH1 » :
+// magic(4) longueur(4) contrôle(2) type(1) séquence(4) réservé(5) id tâche(8) date(6 : année−1970, mois, jour, h, min, s) charge utile(longueur).
+// .tlo (position, 1/s) : @2 distance mm, @4 largeur mm, @6 latitude (fraction ×1e-8), @10 longitude (fraction ×1e-8), @14 altitude mm, @23 cap ×0,1°.
+// .tlh (récolte, 1/s) : @0 barre de coupe engagée (1), @1 débit de grain (1/64 lb environ par unité), @5 humidité ×0,1 %.
+// .tso (résumé) : octet 85 = code culture ; .fls = nom de la parcelle ; .fms = nom de l'exploitation.
+const CN1_CROP = { 2: 'Wheat', 5: 'Barley', 12: 'Sunflowers', 34: 'Lupins', 40: 'Peas Field', 41: 'Rapeseed', 46: 'Triticale' };
+const CN1_KG = { 2: 0.006884, 41: 0.007204 }; // kg par unité mesurés sur les récoltes connues ; sinon 1/64 lb
+const CN1_LAG = 19; // délai de transport du grain jusqu'au capteur (s)
+function* cn1Records(u8) {
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  let i = 0;
+  while (i + 33 <= u8.length) {
+    if (u8[i] !== 0x43 || u8[i + 1] !== 0x4e || u8[i + 2] !== 0x48 || u8[i + 3] !== 0x31) { i++; continue; }
+    const n = dv.getUint32(i + 4, true); if (i + 33 + n > u8.length) return;
+    yield [i, n]; i += 33 + n;
+  }
+}
+function cn1Time(u8, i) {
+  const y = 1970 + u8[i + 27], mo = u8[i + 28], d = u8[i + 29], h = u8[i + 30], mi = u8[i + 31], s = u8[i + 32];
+  if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || s > 60) return null;
+  return Date.UTC(y, mo - 1, d, h, mi, Math.min(s, 59)) / 1000;
+}
+function cn1Name(u8) { const m = td.decode(u8).match(/[\x20-\x7eÀ-ÿ]{3,}/g) || []; return (m[m.length - 1] || '').trim(); }
+async function readCn1(zip, centroids) {
+  const names = Object.keys(zip.files);
+  const tlo = names.filter(n => /\.tlo$/i.test(n));
+  postMessage({ type: 'progress', done: 0, total: tlo.length });
+  const fileText = async n => zip.file(n) ? await zip.file(n).async('uint8array') : null;
+  let base = null, done = 0;
+  for (const n of tlo) {
+    const stem = n.slice(0, -4), dir = n.slice(0, n.lastIndexOf('/')), fldStem = dir.replace(/\.fld$/i, ''), fmdDir = dir.slice(0, dir.lastIndexOf('/'));
+    const [uo, uh, us, uf, um] = await Promise.all([fileText(n), fileText(stem + '.tlh'), fileText(stem + '.tso'), fileText(fldStem + '.fls'), fileText(fmdDir.replace(/\.fmd$/i, '') + '.fms')]);
+    const out = { type: 'op', od: stem.split('/').pop(), field: uf ? cn1Name(uf) : '?', farm: um ? cn1Name(um) : '', crop: '', n: 0 };
+    const code = us && us.length > 85 ? us[85] : null;
+    out.crop = CN1_CROP[code] || (code != null ? 'Code ' + code : '');
+    const kgu = CN1_KG[code] || 0.45359237 / 64;
+    if (uo && uh) {
+      // positions indexées par seconde
+      const dvo = new DataView(uo.buffer, uo.byteOffset, uo.byteLength), pos = new Map();
+      for (const [i, len] of cn1Records(uo)) {
+        if (len < 25) continue; const t = cn1Time(uo, i); if (t == null) continue; const p = i + 33;
+        pos.set(t, [dvo.getUint16(p + 2, true), dvo.getUint16(p + 4, true), dvo.getInt32(p + 6, true), dvo.getInt32(p + 10, true), dvo.getUint16(p + 23, true)]);
+      }
+      // degrés entiers : non stockés dans les points, déduits des parcelles connues (la plus proche)
+      if (!base && pos.size) {
+        const f = pos.values().next().value, la = f[2] * 1e-8, lo = f[3] * 1e-8;
+        let bd = Infinity; base = [46, 0];
+        for (const c of centroids) { const bl = Math.trunc(c[1]), bo = Math.trunc(c[0]), d = (c[1] - (bl + la)) ** 2 + (c[0] - (bo + lo)) ** 2; if (d < bd) { bd = d; base = [bl, bo]; } }
+      }
+      const dvh = new DataView(uh.buffer, uh.byteOffset, uh.byteLength);
+      const L = [], A = [], W = [], H = [], SP = [], HD = [];
+      let t0 = Infinity, t1 = -Infinity, massKg = 0, areaM2 = 0, mSum = 0, mW = 0, off = 0;
+      for (const [i, len] of cn1Records(uh)) {
+        if (len < 7) continue; const t = cn1Time(uh, i); if (t == null) continue; const p = i + 33;
+        if (uh[p] !== 1) { off++; continue; }
+        const q = pos.get(t - CN1_LAG); if (!q) continue;
+        const area = q[0] * q[1] / 1e6; if (!(area > 0)) continue;
+        const mass = dvh.getUint16(p + 1, true) * kgu, moist = dvh.getUint16(p + 5, true) / 10;
+        L.push(base[0] + q[2] * 1e-8); A.push(base[1] + q[3] * 1e-8);
+        W.push(mass / area * 10000); H.push(moist > 0 && moist < 60 ? moist : NaN); SP.push(q[0] / 1000 * 3.6); HD.push(q[4] / 10);
+        massKg += mass; areaM2 += area; if (moist > 0 && moist < 60) { mSum += moist * mass; mW += mass; }
+        if (t < t0) t0 = t; if (t > t1) t1 = t;
+      }
+      Object.assign(out, { n: L.length, off, lat: Float64Array.from(L), lon: Float64Array.from(A), wet: Float32Array.from(W), moist: Float32Array.from(H), speed: Float32Array.from(SP), heading: Float32Array.from(HD), t0: Number.isFinite(t0) ? t0 : null, t1: Number.isFinite(t1) ? t1 : null, massKg, areaM2, moistMean: mW ? mSum / mW : NaN });
+    }
+    done++;
+    postMessage(out, out.n ? [out.lon.buffer, out.lat.buffer, out.wet.buffer, out.moist.buffer, out.speed.buffer, out.heading.buffer] : []);
+    postMessage({ type: 'progress', done, total: tlo.length });
+  }
+  postMessage({ type: 'end' });
 }
