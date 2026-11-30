@@ -114,20 +114,63 @@ function onMapClick(e) {
 }
 
 // Affiche une grille de valeurs sur la parcelle
-function showGrid(values, colorFn, legend) {
-  const g = S.g;
-  const cv = document.createElement('canvas'); cv.width = g.nx; cv.height = g.ny;
-  const ctx = cv.getContext('2d'), img = ctx.createImageData(g.nx, g.ny);
-  for (let k = 0; k < values.length; k++) {
-    if (!S.mask[k]) continue;
-    const c = colorFn(values[k]);
-    if (!c) continue;
-    img.data.set([c[0], c[1], c[2], 255], k * 4);
+// Affiche une grille de valeurs sur la parcelle : rendu suréchantillonné, lissé (bilinéaire) pour les valeurs continues,
+// net pour les classes, et découpé exactement sur le contour de la parcelle (bords anticrénelés).
+function showGrid(values, colorFn, legend, opt) {
+  opt = opt || {};
+  const g = opt.grid || S.g, smooth = !legend || !legend.classes ? opt.smooth !== false : false;
+  const f = Math.max(1, Math.min(8, Math.floor(1600 / Math.max(g.nx, g.ny))));
+  const W = g.nx * f, H = g.ny * f;
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+  const ctx = cv.getContext('2d'), img = ctx.createImageData(W, H), D = img.data;
+  const at = (i, j) => (i < 0 || j < 0 || i >= g.nx || j >= g.ny) ? NaN : values[j * g.nx + i];
+  // couleurs des cellules calculées une fois (valeurs continues : on interpole les valeurs, puis on colore)
+  for (let py = 0; py < H; py++) {
+    const v = (py + 0.5) / f - 0.5, j0 = Math.floor(v), fy = v - j0;
+    for (let px = 0; px < W; px++) {
+      let val;
+      if (smooth) {
+        const u = (px + 0.5) / f - 0.5, i0 = Math.floor(u), fx = u - i0;
+        const a00 = at(i0, j0), a10 = at(i0 + 1, j0), a01 = at(i0, j0 + 1), a11 = at(i0 + 1, j0 + 1);
+        let s = 0, w = 0;
+        if (Number.isFinite(a00)) { const k = (1 - fx) * (1 - fy); s += k * a00; w += k; }
+        if (Number.isFinite(a10)) { const k = fx * (1 - fy); s += k * a10; w += k; }
+        if (Number.isFinite(a01)) { const k = (1 - fx) * fy; s += k * a01; w += k; }
+        if (Number.isFinite(a11)) { const k = fx * fy; s += k * a11; w += k; }
+        if (w < 0.25) continue;
+        val = s / w;
+      } else {
+        val = at(Math.floor(px / f), Math.floor(py / f));
+      }
+      const c = colorFn(val); if (!c) continue;
+      const o = (py * W + px) * 4; D[o] = c[0]; D[o + 1] = c[1]; D[o + 2] = c[2]; D[o + 3] = 255;
+    }
   }
   ctx.putImageData(img, 0, 0);
+  // découpe sur le contour (trous compris)
+  const rings = opt.rings || (S.field && S.field.rings);
+  if (rings) {
+    ctx.globalCompositeOperation = 'destination-in';
+    ctx.beginPath();
+    for (const r of rings) r.forEach((p, k) => { const x = (p[0] - g.west) / g.dLon * f, y = (g.north - p[1]) / g.dLat * f; k ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+    ctx.fill('evenodd');
+    ctx.globalCompositeOperation = 'source-over';
+  }
   map.getSource('grid').updateImage({ url: cv.toDataURL(), coordinates: [[g.west, g.north], [g.east, g.north], [g.east, g.south], [g.west, g.south]] });
+  map.setPaintProperty('grid', 'raster-resampling', 'linear');
   map.setLayoutProperty('grid', 'visibility', 'visible');
   setLegend(legend);
+}
+// Grille fine (3 m) d'une carte de rendement, recalculée à partir des points nettoyés, gardée en mémoire
+const FINE = new Map();
+function fineYieldGrid(y) {
+  if (!y.pts || y.pts.length < 60 || !S.field) return null;
+  const key = y.id + '|' + S.field.id;
+  if (FINE.has(key)) return FINE.get(key);
+  const g = C.makeGrid(S.field.rings, 3), pts = [];
+  for (let i = 0; i < y.pts.length; i += 3) pts.push({ lon: y.pts[i], lat: y.pts[i + 1], v: y.pts[i + 2] });
+  const r = { g, grid: C.idwToGrid(pts, g, null, 7) };
+  FINE.set(key, r); return r;
 }
 function hideGrid() { if (map.getLayer('grid')) map.setLayoutProperty('grid', 'visibility', 'none'); setLegend(null); S.shown = null; }
 function setLegend(l) {
@@ -1010,7 +1053,8 @@ function showYield(y) {
   const d = C.describe(y.grid), lo = d.p5, hi = d.p95;
   const fn = v => C.relColor((v - lo) / (hi - lo || 1));
   S.shown = { kind: 'yield', id: y.id };
-  showGrid(y.grid, fn, { title: yieldLabel(y) + ' (t/ha)', fn, min: lo, max: hi, d: 1 });
+  const fine = fineYieldGrid(y);
+  showGrid(fine ? fine.grid : y.grid, fn, { title: yieldLabel(y) + ' (t/ha)', fn, min: lo, max: hi, d: 1 }, fine ? { grid: fine.g } : {});
   renderYields();
 }
 function renderYields() {
