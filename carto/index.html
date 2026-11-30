@@ -234,7 +234,41 @@ th{font-weight:600;color:var(--mute)}
     </section>
 
     <section class="tab" id="tab-modulation">
-      <div id="mNoZones" class="empty">Créez ou dessinez d'abord des zones dans l'onglet Zones.</div>
+      <div id="pcNoField" class="empty">Sélectionnez d'abord une parcelle.</div>
+      <div id="pcBody" hidden>
+        <h2>Proposer une modulation à partir de l'historique</h2>
+        <p class="hint">La plateforme calcule le potentiel de chaque endroit de la parcelle à partir de vos cartes passées (rendements de toutes les années, ramenés à la moyenne de la parcelle, et NDVI si vous le cochez). Elle repère les zones fortes, faibles et instables, puis propose des doses adaptées à la culture choisie.</p>
+        <div class="row">
+          <div><label for="pcCrop">Culture</label><select id="pcCrop"></select></div>
+          <div><label for="pcProd">Modulation</label><select id="pcProd"><option value="seed">Semis (densité)</option><option value="N">Azote</option></select></div>
+        </div>
+        <label>Historique utilisé</label>
+        <div id="pcLayers"></div>
+        <div class="row">
+          <div><label for="pcK">Zones de potentiel</label><select id="pcK"><option>2</option><option selected>3</option><option>4</option></select></div>
+          <div><label for="pcStab">Zones instables</label><select id="pcStab"><option value="0.12">Isoler (écart entre années > 12 %)</option><option value="0.2">Isoler (écart > 20 %)</option><option value="0">Ne pas isoler</option></select></div>
+        </div>
+        <div id="pcSeed">
+          <div class="row">
+            <div><label for="pcDens" id="pcDensL">Densité de référence</label><input type="number" id="pcDens"></div>
+            <div><label for="pcSpread">Écart ± %</label><input type="number" id="pcSpread"></div>
+            <div><label for="pcPmg">PMG (g), pour une dose en kg/ha</label><input type="number" id="pcPmg" placeholder="facultatif"></div>
+          </div>
+          <label for="pcDir">Stratégie</label>
+          <select id="pcDir"><option value="-1">Compenser : plus de grains dans les zones faibles</option><option value="1">Valoriser : plus de grains dans les zones fortes</option></select>
+        </div>
+        <div id="pcN" hidden>
+          <div class="row">
+            <div><label for="pcY">Objectif moyen (q/ha)</label><input type="number" id="pcY"></div>
+            <div><label for="pcD">Dose moyenne prévue (kg N/ha)</label><input type="number" id="pcD"></div>
+            <div><label for="pcB">Besoin (kg N/q)</label><input type="number" id="pcB" step="0.1"></div>
+          </div>
+          <p class="hint" id="pcNHint"></p>
+        </div>
+        <button class="btn" id="btnPreco">Calculer la proposition</button>
+        <div id="pcRes"></div>
+      </div>
+      <div id="mNoZones" class="empty">Calculez une proposition ci-dessus, ou créez des zones dans l'onglet Zones.</div>
       <div id="mBody" hidden>
         <h2>Produit</h2>
         <div class="row">

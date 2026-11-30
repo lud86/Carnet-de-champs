@@ -1255,6 +1255,7 @@ function rxState() {
   return S.rx;
 }
 function renderRx() {
+  renderPreco();
   const ok = S.field && S.zones && zoneDefs(S.zones).length;
   $('mNoZones').hidden = !!ok; $('mBody').hidden = !ok;
   if (!ok) return;
@@ -1408,9 +1409,120 @@ async function handleHash() {
 }
 window.addEventListener('hashchange', handleHash);
 
+
+// ---------- Préconisation à partir de l'historique ----------
+// Potentiel = moyenne, sur les cartes choisies, du rapport à la médiane de la parcelle (1 = moyenne parcelle).
+// Instabilité = écart-type de ce rapport entre les années. Doses : semis par écart au potentiel ; azote par bilan
+// (dose moyenne + b × objectif × (potentiel − 1)), b selon le référentiel GREN (blé tendre 3, blé dur 3,7, orge 2,5,
+// triticale 2,6, seigle 2,3, avoine 2,2, colza 7 kg N/q). Densités et écarts par défaut : indicatifs, à ajuster.
+const PC = {
+  ble: { label: 'Blé tendre', b: 3, y: 75, d: 170, dens: 250, unit: 'grains/m²', spread: 15, dir: -1 },
+  bledur: { label: 'Blé dur', b: 3.7, y: 65, d: 190, dens: 300, unit: 'grains/m²', spread: 15, dir: -1 },
+  orge: { label: 'Orge', b: 2.5, y: 70, d: 140, dens: 250, unit: 'grains/m²', spread: 15, dir: -1 },
+  triticale: { label: 'Triticale', b: 2.6, y: 65, d: 130, dens: 250, unit: 'grains/m²', spread: 15, dir: -1 },
+  seigle: { label: 'Seigle', b: 2.3, y: 55, d: 110, dens: 250, unit: 'grains/m²', spread: 15, dir: -1 },
+  avoine: { label: 'Avoine', b: 2.2, y: 55, d: 100, dens: 300, unit: 'grains/m²', spread: 15, dir: -1 },
+  colza: { label: 'Colza', b: 7, y: 35, d: 160, dens: 35, unit: 'grains/m²', spread: 15, dir: -1, nNote: 'Pour le colza, préférez le calcul par la biomasse (onglet Biomasse) : il tient compte de l\'azote déjà absorbé.' },
+  mais: { label: 'Maïs grain', b: null, y: 110, d: 180, dens: 90000, unit: 'grains/ha', spread: 10, dir: 1, nNote: 'Pour le maïs, le besoin par quintal dépend de l\'objectif (référentiel GREN, annexe 2.2) : saisissez la valeur de votre plan de fumure.' },
+  tournesol: { label: 'Tournesol', b: null, y: 30, d: 50, dens: 65000, unit: 'grains/ha', spread: 10, dir: 1, nNote: 'Le tournesol relève de la méthode pivot du référentiel (pas de besoin par quintal) : modulation de l\'azote déconseillée ici.' },
+  pois: { label: 'Pois / protéagineux', b: null, y: 45, d: 0, dens: 80, unit: 'grains/m²', spread: 15, dir: -1, nNote: 'Légumineuse : pas de fertilisation azotée.' }
+};
+function initPreco() {
+  $('pcCrop').innerHTML = Object.entries(PC).map(([k, c]) => `<option value="${k}">${c.label}</option>`).join('');
+  pcDefaults();
+}
+function pcDefaults() {
+  const c = PC[$('pcCrop').value];
+  $('pcDens').value = c.dens; $('pcSpread').value = c.spread; $('pcDir').value = String(c.dir); $('pcDensL').textContent = `Densité de référence (${c.unit})`;
+  $('pcY').value = c.y; $('pcD').value = c.d; $('pcB').value = c.b ?? '';
+  $('pcNHint').textContent = c.nNote || `Besoin par défaut du référentiel GREN Nouvelle-Aquitaine pour ${c.label.toLowerCase()} : ${String(c.b).replace('.', ',')} kg N/q (à adapter selon la variété).`;
+  $('pcPmg').disabled = c.unit !== 'grains/m²';
+}
+$('pcCrop').onchange = pcDefaults;
+$('pcProd').onchange = () => { $('pcSeed').hidden = $('pcProd').value !== 'seed'; $('pcN').hidden = $('pcProd').value !== 'N'; };
+function pcHistory() {
+  const L = [];
+  for (const y of S.yields) L.push({ id: 'y:' + y.id, label: yieldLabel(y), grid: y.grid, def: true });
+  for (const s of S.scenes.filter(s => s.sat === 'MOY')) L.push({ id: 's:' + s.key, label: sceneLabel(s), grid: s.grid, def: !S.yields.length });
+  return L;
+}
+function renderPreco() {
+  const has = !!S.field;
+  $('pcNoField').hidden = has; $('pcBody').hidden = !has;
+  if (!has) return;
+  const L = pcHistory(), prev = S.pcSel && S.pcSel.field === S.field.id ? S.pcSel.ids : null;
+  $('pcLayers').innerHTML = L.length ? L.map(l => `<label class="chk"><input type="checkbox" data-pc="${esc(l.id)}" ${(prev ? prev.has(l.id) : l.def) ? 'checked' : ''}> ${esc(l.label)}</label>`).join('')
+    : '<div class="empty">Aucun historique pour cette parcelle : importez des cartes de rendement (onglet Rendement) ou calculez un NDVI moyen (onglet Satellite).</div>';
+  $('btnPreco').disabled = !L.length;
+}
+$('pcLayers').onchange = () => { S.pcSel = { field: S.field.id, ids: new Set([...document.querySelectorAll('[data-pc]:checked')].map(x => x.dataset.pc)) }; };
+function pcPotential(layers) {
+  const n = S.g.nx * S.g.ny, rels = [];
+  for (const l of layers) {
+    const v = Array.from(l.grid).filter((x, i) => S.mask[i] && Number.isFinite(x));
+    if (v.length < 20) continue;
+    const med = C.quantile(v.sort((p, q) => p - q), 0.5); if (!(med > 0)) continue;
+    const r = new Float32Array(n).fill(NaN); for (let k = 0; k < n; k++) if (S.mask[k] && Number.isFinite(l.grid[k])) r[k] = l.grid[k] / med;
+    rels.push(r);
+  }
+  const P = new Float32Array(n).fill(NaN), SD = new Float32Array(n).fill(NaN);
+  for (let k = 0; k < n; k++) {
+    if (!S.mask[k]) continue;
+    let s = 0, s2 = 0, c = 0; for (const r of rels) if (Number.isFinite(r[k])) { s += r[k]; s2 += r[k] * r[k]; c++; }
+    if (!c) continue; P[k] = s / c; if (c >= 2) SD[k] = Math.sqrt(Math.max(0, s2 / c - (s / c) ** 2));
+  }
+  return { P, SD, n: rels.length };
+}
+$('btnPreco').onclick = async () => {
+  const ids = new Set([...document.querySelectorAll('[data-pc]:checked')].map(x => x.dataset.pc));
+  const layers = pcHistory().filter(l => ids.has(l.id));
+  if (!layers.length) { flash('Cochez au moins une carte de l\'historique.'); return; }
+  const { P, SD, n } = pcPotential(layers);
+  const k = +$('pcK').value, thr = +$('pcStab').value;
+  const centers = C.kmeans1d(Array.from(P).filter((v, i) => S.mask[i]), k);
+  if (centers.length < k) { flash('Pas assez de données pour cette parcelle.'); return; }
+  let cls = C.majorityFilter(C.classify(P, S.mask, centers), S.g, 2); cls = C.fillGaps(cls, S.mask, S.g);
+  const unstable = thr > 0 && n >= 2;
+  if (unstable) for (let i = 0; i < cls.length; i++) if (S.mask[i] && SD[i] > thr) cls[i] = k + 1;
+  if (unstable) cls = C.majorityFilter(cls, S.g, 1);
+  const st = C.zoneStats(cls, P, S.g, S.mask);
+  const names = { 2: ['faible', 'fort'], 3: ['faible', 'moyen', 'fort'], 4: ['faible', 'moyen −', 'moyen +', 'fort'] }[k];
+  const defs = names.map((nm, i) => ({ id: i + 1, name: `Potentiel ${nm}`, color: C.classColor(i + 1, k), p: st[i + 1] ? st[i + 1].mean : centers[i] }));
+  if (unstable && st[k + 1] && st[k + 1].areaHa > 0) defs.push({ id: k + 1, name: 'Instable (varie selon les années)', color: [150, 120, 200], p: 1, unstable: true });
+  // doses
+  const crop = PC[$('pcCrop').value], prod = $('pcProd').value, r = rxState(), dz = {};
+  const maxDev = Math.max(0.01, ...defs.filter(d => !d.unstable).map(d => Math.abs(d.p - 1)));
+  let unit, type, def, step;
+  if (prod === 'seed') {
+    const B = +$('pcDens').value, s = +$('pcSpread').value / 100, dir = +$('pcDir').value, pmg = +$('pcPmg').value;
+    const toKg = crop.unit === 'grains/m²' && pmg > 0;
+    for (const d of defs) { const t = d.unstable ? 0 : Math.max(-1, Math.min(1, (d.p - 1) / maxDev)); dz[d.id] = B * (1 + dir * s * t); }
+    if (toKg) for (const id in dz) dz[id] = dz[id] * pmg / 100;
+    def = toKg ? B * pmg / 100 : B; unit = toKg ? 'kg/ha' : crop.unit; type = toKg ? 'SK' : crop.unit === 'grains/ha' ? 'SG' : 'X'; step = toKg ? 1 : crop.unit === 'grains/ha' ? 1000 : 5;
+    r.name = `Semis ${crop.label.toLowerCase()}`;
+  } else {
+    const Y = +$('pcY').value, D = +$('pcD').value, b = +$('pcB').value;
+    if (!(b > 0)) { flash('Indiquez le besoin en azote par quintal (kg N/q) pour cette culture.'); return; }
+    for (const d of defs) dz[d.id] = d.unstable ? D : D + b * Y * (d.p - 1);
+    def = D; unit = 'kg N/ha'; type = 'N'; step = 5;
+    r.name = `Azote ${crop.label.toLowerCase()}`;
+  }
+  for (const id in dz) dz[id] = Math.max(0, Math.round(dz[id] / step) * step);
+  S.zones = { fieldId: S.field.id, src: 'preco', srcLabel: `Potentiel (${layers.length} carte${layers.length > 1 ? 's' : ''})`, k, centers, base: cls, defs: defs.map(({ id, name, color }) => ({ id, name, color })), drawn: [] };
+  await saveZones();
+  r.type = type; r.unit = unit; r.doses = dz; r.def = Math.round(def / step) * step;
+  r.min = 0; r.max = Math.max(...Object.values(dz)) * 1.5 || def * 2;
+  await saveRx();
+  const area = C.zoneStats(cls, null, S.g, S.mask);
+  $('pcRes').innerHTML = `<div class="scroll"><table><thead><tr><th>Zone</th><th>ha</th><th>Potentiel</th><th>Dose (${esc(unit)})</th></tr></thead><tbody>${defs.map(d => `<tr><td><span class="sw" style="display:inline-block;vertical-align:-3px;background:rgb(${d.color})"></span> ${esc(d.name)}</td><td>${fmt(area[d.id] ? area[d.id].areaHa : 0, 2)}</td><td>${d.unstable ? '–' : (d.p >= 1 ? '+' : '') + fmt((d.p - 1) * 100, 0) + ' %'}</td><td>${fmt(dz[d.id], 0)}</td></tr>`).join('')}</tbody></table></div>
+    <p class="hint">Potentiel calculé sur ${n} carte(s). ${unstable ? 'Les zones dont le classement change d\'une année à l\'autre reçoivent la dose de référence.' : n < 2 ? 'Une seule carte : la stabilité entre années ne peut pas être évaluée.' : ''} Les doses sont reprises ci-dessous : vous pouvez les ajuster avant d'exporter.</p>`;
+  renderRx(); rxSummary();
+  flash('Proposition de modulation prête.', 4000);
+};
+
 // ---------- Démarrage ----------
 (async () => {
-  initSatControls(); initBio(); initViewOpts();
+  initSatControls(); initBio(); initViewOpts(); initPreco();
   try { await DB.open(); } catch (e) { flash('Stockage local indisponible dans ce navigateur.', 10000); return; }
   try { const m = await DB.get('meta', 'carnet'); if (m) { CARNET.data = m.data; CARNET.when = new Date(m.when); } } catch (e) {}
   await loadSamples(); await refreshBioAll();
