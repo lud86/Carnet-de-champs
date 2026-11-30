@@ -39,14 +39,20 @@ class Store:
     def __init__(self):
         self.prefix = os.environ.get("DATA_PREFIX", "test").strip("/")
         if os.environ.get("R2_ACCESS_KEY_ID"):
-            import boto3
+            import boto3, re
+            # l'identifiant de compte (32 caractères hexadécimaux) est extrait même si le secret contient l'adresse complète
+            raw = os.environ.get("R2_ACCOUNT_ID", "")
+            m = re.search(r"[0-9a-f]{32}", raw.lower())
+            os.environ["R2_ACCOUNT_ID"] = m.group(0) if m else raw.strip()
+            if not os.environ.get("R2_JURISDICTION") and re.search(r"\.eu\.r2\.cloudflarestorage", raw):
+                os.environ["R2_JURISDICTION"] = "eu"
             self.s3 = boto3.client(
                 "s3", region_name="auto",
                 endpoint_url=os.environ.get("R2_ENDPOINT") or "https://{}.{}r2.cloudflarestorage.com".format(
                     os.environ["R2_ACCOUNT_ID"], (os.environ.get("R2_JURISDICTION", "").strip().lower() + ".") if os.environ.get("R2_JURISDICTION", "").strip() else ""),
-                aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"],
-                aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"])
-            self.bucket = os.environ["R2_BUCKET"]
+                aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"].strip(),
+                aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"].strip())
+            self.bucket = os.environ["R2_BUCKET"].strip()
             self.dir = None
         else:
             self.s3 = None
