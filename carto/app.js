@@ -523,6 +523,7 @@ let pendingYield = null;
 $('inYield').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
   try {
+    if (/\.jddm$/i.test(f.name) || (/\.zip$/i.test(f.name) && Object.keys((await JSZip.loadAsync(f)).files).some(n => /(^|\/)adm\/Catalog\.adm$/i.test(n)))) { await importAdm(f); return; }
     status('Lecture du fichier…');
     let rows = [];
     if (/\.(csv|txt)$/i.test(f.name)) {
@@ -594,6 +595,117 @@ async function importYield() {
   const y = S.yields.find(x => x.id === rec.id); if (y) showYield(y);
   flash(`${rec.nKept.toLocaleString('fr-FR')} points gardés sur ${rec.nRaw.toLocaleString('fr-FR')} · moyenne ${fmt(d.mean, 2)} t/ha.`, 6000);
 }
+// ---------- Import ADAPT (.jddm : export d'une console Case IH / New Holland converti au format ADAPT) ----------
+const CROP_FR = { Rapeseed: ['Colza', 9], Canola: ['Colza', 9], Wheat: ['Blé', 15], 'Wheat Durum': ['Blé dur', 15], 'Durum Wheat': ['Blé dur', 15], Barley: ['Orge', 15], Sunflowers: ['Tournesol', 9], Sunflower: ['Tournesol', 9], Lupins: ['Lupin', 14], Triticale: ['Triticale', 15], 'Peas Field': ['Pois', 14], Peas: ['Pois', 14], Corn: ['Maïs', 15], 'Corn Grain': ['Maïs', 15], Maize: ['Maïs', 15], Soybeans: ['Soja', 14], Oats: ['Avoine', 15], 'Fava Beans': ['Féverole', 14], Rye: ['Seigle', 15] };
+const cropFr = c => CROP_FR[c] || [c || '', NaN];
+let pendingAdm = null;
+async function importAdm(file) {
+  status('Ouverture du fichier ADAPT…', 0);
+  const ops = await new Promise((res, rej) => {
+    const w = new Worker('adm.js'), out = [];
+    w.onmessage = e => {
+      const m = e.data;
+      if (m.type === 'progress') status(`Lecture des opérations de récolte… ${m.done}/${m.total}`, m.total ? m.done / m.total : 0);
+      else if (m.type === 'op') { if (m.n) out.push(m); }
+      else if (m.type === 'end') { w.terminate(); res(out); }
+      else if (m.type === 'error') { w.terminate(); rej(new Error(m.message)); }
+    };
+    w.onerror = e => { w.terminate(); rej(new Error(e.message || 'lecteur ADAPT')); };
+    w.postMessage({ file });
+  });
+  if (!ops.length) throw new Error('aucun point de récolte dans ce fichier');
+  status('Rapprochement avec les parcelles…');
+  const G = new Map();
+  for (const o of ops) {
+    const yr = o.t0 ? String(new Date(o.t0 * 1000).getFullYear()) : '';
+    const k = `${o.field}|${o.crop}|${yr}`;
+    if (!G.has(k)) G.set(k, { key: k, field: o.field, farm: o.farm, crop: o.crop, year: yr, ops: [] });
+    G.get(k).ops.push(o);
+  }
+  const groups = [...G.values()].map(g => {
+    g.n = g.ops.reduce((s, o) => s + o.n, 0);
+    g.massKg = g.ops.reduce((s, o) => s + o.massKg, 0); g.areaM2 = g.ops.reduce((s, o) => s + o.areaM2, 0);
+    const mw = g.ops.filter(o => Number.isFinite(o.moistMean)); const W = mw.reduce((s, o) => s + o.massKg, 0);
+    g.moist = W ? mw.reduce((s, o) => s + o.moistMean * o.massKg, 0) / W : NaN;
+    const t = g.ops.map(o => o.t0).filter(Boolean); g.t0 = t.length ? Math.min(...t) : null;
+    // parcelle de Carto Plaine qui contient le plus de points
+    const step = Math.max(1, Math.floor(g.n / 400)), smp = [];
+    let k = 0; for (const o of g.ops) for (let i = 0; i < o.n; i++, k++) if (k % step === 0) smp.push([o.lon[i], o.lat[i]]);
+    let best = null, bn = 0;
+    for (const fl of S.fields) {
+      const b = C.bboxOf(fl.rings);
+      const c = smp.filter(p => p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3] && C.pointInPolygon(p[0], p[1], fl.rings)).length;
+      if (c > bn) { bn = c; best = fl; }
+    }
+    g.target = best && bn >= smp.length * 0.3 ? best.id : ((S.fields.find(fl => fl.id === slug(g.field)) || {}).id || '');
+    g.share = smp.length ? bn / smp.length : 0;
+    return g;
+  }).sort((p, q) => q.year.localeCompare(p.year) || p.field.localeCompare(q.field, 'fr'));
+  pendingAdm = { name: file.name, groups };
+  status('');
+  renderAdmForm();
+}
+function renderAdmForm() {
+  const P = pendingAdm, opts = '<option value="">— ne pas importer —</option>' + S.fields.map(fl => `<option value="${esc(fl.id)}">${esc(fl.name)}</option>`).join('');
+  const nOk = P.groups.filter(g => g.target).length;
+  $('yieldForm').innerHTML = `<div class="item" style="display:block;margin-top:10px"><b>${esc(P.name)}</b><small>${P.groups.length} récoltes (parcelle, culture, année) · ${P.groups.reduce((s, g) => s + g.n, 0).toLocaleString('fr-FR')} points · ${nOk} rattachée(s) à une parcelle</small>
+    <label class="chk"><input type="checkbox" id="admNorm" checked> Rendement aux normes d'humidité (colza et tournesol 9 %, céréales 15 %, protéagineux 14 %)</label>
+    <div class="scroll"><table class="stack"><thead><tr><th></th><th>Récolte</th><th>Brut</th><th>Parcelle Carto Plaine</th></tr></thead><tbody>
+    ${P.groups.map((g, i) => `<tr><td><input type="checkbox" data-adm="${i}" ${g.target ? 'checked' : ''} aria-label="Importer"></td><td><b>${esc(g.field)}</b> · ${esc(cropFr(g.crop)[0])} ${esc(g.year || 'année ?')}<br><small>${g.n.toLocaleString('fr-FR')} pts · ${fmt(g.areaM2 / 1e4, 1)} ha</small></td><td>${fmt(g.massKg / g.areaM2 * 10, 2)} t/ha<br><small>${fmt(g.moist, 1)} % hum.</small></td><td><select data-admf="${i}" style="min-height:36px;font-size:14px">${opts}</select></td></tr>`).join('')}
+    </tbody></table></div>
+    <p class="hint">Rattachement automatique : la parcelle qui contient le plus de points. Les récoltes sans parcelle sont ignorées : importez d'abord les contours (Carnet ou AgOpenGPS) pour les rattacher.</p>
+    <div class="row"><button class="btn" id="admGo">Importer la sélection</button><button class="btn ghost" id="admCancel">Annuler</button></div></div>`;
+  P.groups.forEach((g, i) => { const s = document.querySelector(`[data-admf="${i}"]`); s.value = g.target; });
+  $('yieldForm').onchange = e => {
+    const i = e.target.dataset.admf; if (i === undefined) return;
+    P.groups[i].target = e.target.value; document.querySelector(`[data-adm="${i}"]`).checked = !!e.target.value;
+  };
+  $('admCancel').onclick = () => { pendingAdm = null; $('yieldForm').innerHTML = ''; $('yieldForm').onchange = null; };
+  $('admGo').onclick = importAdmSelection;
+}
+async function importAdmSelection() {
+  const P = pendingAdm; if (!P) return;
+  const norm = $('admNorm').checked;
+  const picked = P.groups.filter((g, i) => document.querySelector(`[data-adm="${i}"]`).checked && g.target);
+  if (!picked.length) { flash('Aucune récolte sélectionnée avec une parcelle.'); return; }
+  // plusieurs noms de parcelle de la console peuvent correspondre à la même parcelle : on les cumule
+  const M = new Map();
+  for (const g of picked) {
+    const k = `${g.target}|${g.crop}|${g.year}`;
+    if (!M.has(k)) M.set(k, Object.assign({}, g, { ops: [], fields: [], massKg: 0, areaM2: 0, mw: 0, ms: 0, t0: null }));
+    const m = M.get(k);
+    m.ops.push(...g.ops); m.fields.push(g.field); m.massKg += g.massKg; m.areaM2 += g.areaM2;
+    if (Number.isFinite(g.moist)) { m.ms += g.moist * g.massKg; m.mw += g.massKg; }
+    if (g.t0 && (!m.t0 || g.t0 < m.t0)) m.t0 = g.t0;
+  }
+  const sel = [...M.values()].map(m => Object.assign(m, { field: m.fields.join(' + '), moist: m.mw ? m.ms / m.mw : NaN }));
+  let k = 0, last = null;
+  for (const g of sel) {
+    k++; status(`Nettoyage et carte de rendement… ${k}/${sel.length} (${g.field})`, k / sel.length);
+    await new Promise(r => setTimeout(r, 0));
+    const fl = S.fields.find(x => x.id === g.target); if (!fl) continue;
+    const [crop, hstd] = cropFr(g.crop);
+    const pts = [];
+    for (const o of g.ops) for (let i = 0; i < o.n; i++) {
+      let v = o.wet[i] / 1000;
+      if (norm && Number.isFinite(hstd) && Number.isFinite(o.moist[i]) && o.moist[i] > 0 && o.moist[i] < 60) v *= (100 - o.moist[i]) / (100 - hstd);
+      pts.push({ lon: o.lon[i], lat: o.lat[i], v, speed: o.speed[i], heading: o.heading[i] });
+    }
+    const cl = C.cleanYield(pts);
+    const mask = C.gridMask(fl.g, fl.rings);
+    const inF = cl.points.filter(q => C.pointInPolygon(q.lon, q.lat, fl.rings));
+    if (inF.length < 20) continue;
+    const grid = C.idwToGrid(inF, fl.g, mask), d = C.describe(grid);
+    const xy = new Float64Array(inF.length * 3); inF.forEach((q, i) => { xy[i * 3] = q.lon; xy[i * 3 + 1] = q.lat; xy[i * 3 + 2] = q.v; });
+    const nf = norm && Number.isFinite(hstd) && Number.isFinite(g.moist) ? (100 - g.moist) / (100 - hstd) : 1;
+    const rec = { id: `adm|${fl.id}|${slug(crop)}|${g.year}`, fieldId: fl.id, source: 'ADAPT', name: P.name, srcField: g.field, date: g.t0 ? new Date(g.t0 * 1000).toISOString().slice(0, 10) : '', year: g.year, crop, unit: 't/ha',
+      normalized: norm && Number.isFinite(hstd), hstd, tonnes: g.massKg / 1000 * nf, ha: g.areaM2 / 1e4, moist: g.moist, nRaw: pts.length, nKept: inF.length, reasons: cl.reasons, pts: xy, grid, mean: d.mean, created: Date.now() };
+    await DB.put('yields', rec); last = rec;
+  }
+  pendingAdm = null; $('yieldForm').innerHTML = ''; $('yieldForm').onchange = null; status('');
+  if (last) { if (!S.field || S.field.id !== last.fieldId) await selectField(last.fieldId); else { S.yields = (await DB.byField('yields', S.field.id)).sort((a, b2) => String(b2.date || b2.year).localeCompare(String(a.date || a.year))); refreshAll(); } const y = S.yields.find(x => x.id === last.id); if (y) { openTab('rendement'); showYield(y); } }
+  flash(`${sel.length} carte(s) de rendement créée(s) à partir de ${picked.length} récolte(s).`, 6000);
+}
 function yieldLabel(y) { return `Rendement ${y.date ? frDate(y.date) : y.year}${y.crop ? ' ' + y.crop : ''}`; }
 function showYield(y) {
   const d = C.describe(y.grid), lo = d.p5, hi = d.p95;
@@ -604,7 +716,7 @@ function showYield(y) {
 }
 function renderYields() {
   $('yieldList').innerHTML = !S.field ? '<div class="empty">Sélectionnez une parcelle pour voir ses cartes.</div>'
-    : S.yields.length ? S.yields.map(y => { const r = y.reasons || {}; return `<div class="item ${S.shown && S.shown.id === y.id ? 'on' : ''}" data-id="${esc(y.id)}"><div class="grow"><b>${esc(yieldLabel(y))}</b><small>${y.carnet ? `${fmt(y.mean, 2)} t/ha · ${fmt(y.tonnes, 1)} t sur ${fmt(y.ha, 2)} ha${Number.isFinite(y.moist) ? ` · ${fmt(y.moist, 1)} % hum.` : ''} · YieldFlo, via le Carnet` : `${fmt(y.mean, 2)} t/ha · ${y.nKept.toLocaleString('fr-FR')} / ${y.nRaw.toLocaleString('fr-FR')} points gardés · retirés : ${r.nul || 0} nuls, ${(r.vitesse || 0) + (r.virage || 0)} arrêts/virages, ${(r.aberrant || 0) + (r.local || 0)} aberrants`}</small></div>${y.carnet ? '' : '<button class="btn small danger" data-act="del">✕</button>'}</div>`; }).join('')
+    : S.yields.length ? S.yields.map(y => { const r = y.reasons || {}; return `<div class="item ${S.shown && S.shown.id === y.id ? 'on' : ''}" data-id="${esc(y.id)}"><div class="grow"><b>${esc(yieldLabel(y))}</b><small>${y.carnet ? `${fmt(y.mean, 2)} t/ha · ${fmt(y.tonnes, 1)} t sur ${fmt(y.ha, 2)} ha${Number.isFinite(y.moist) ? ` · ${fmt(y.moist, 1)} % hum.` : ''} · YieldFlo, via le Carnet` : `${fmt(y.mean, 2)} t/ha${y.normalized ? ` aux normes (${y.hstd} %)` : ''}${Number.isFinite(y.moist) && y.source === 'ADAPT' ? ` · ${fmt(y.moist, 1)} % hum. récolte` : ''}${y.srcField ? ` · console : ${esc(y.srcField)}` : ''} · ${y.nKept.toLocaleString('fr-FR')} / ${y.nRaw.toLocaleString('fr-FR')} points gardés · retirés : ${r.nul || 0} nuls, ${(r.vitesse || 0) + (r.virage || 0)} arrêts/virages, ${(r.aberrant || 0) + (r.local || 0)} aberrants`}</small></div>${y.carnet ? '' : '<button class="btn small danger" data-act="del">✕</button>'}</div>`; }).join('')
       : '<div class="empty">Aucune carte de rendement pour cette parcelle.</div>';
 }
 $('yieldList').onclick = async e => {

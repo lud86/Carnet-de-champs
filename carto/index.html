@@ -146,8 +146,8 @@ th{font-weight:600;color:var(--mute)}
 
     <section class="tab" id="tab-rendement">
       <h2>Importer une carte de rendement</h2>
-      <p class="hint">Shapefile zippé (points ou polygones), CSV YieldFlo ou GeoJSON. Les données sont nettoyées (zéros, arrêts, demi-tours, valeurs aberrantes, écarts aux voisins) puis interpolées sur la grille de 10 m de la parcelle.</p>
-      <span class="btn file">Choisir le fichier<input type="file" id="inYield" accept=".zip,.csv,.txt,.geojson,.json"></span>
+      <p class="hint">Fichier .jddm (export ADAPT des consoles Case IH / New Holland, plusieurs parcelles et saisons d'un coup), shapefile zippé, CSV YieldFlo ou GeoJSON. Les données sont nettoyées (zéros, arrêts, demi-tours, valeurs aberrantes, écarts aux voisins) puis interpolées sur la grille de 10 m de la parcelle.</p>
+      <span class="btn file">Choisir le fichier<input type="file" id="inYield" accept=".jddm,.zip,.csv,.txt,.geojson,.json"></span>
       <div id="yieldForm"></div>
       <h2>Cartes de la parcelle</h2>
       <div class="list" id="yieldList"></div>

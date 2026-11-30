@@ -14,7 +14,7 @@ Les bibliothèques sont incluses dans `lib/`, l'appli ne dépend d'aucun CDN.
 
 - **Parcelles** : import du dossier `Fields` d'AgOpenGPS (Field.txt + Boundary.txt, sinon Field.kml), option couverture (Sections.txt). Aussi KML, GeoJSON, shapefile zippé.
 - **Satellite** : Sentinel-2 L2A via Earth Search (AWS), Landsat 8/9 Collection 2 L2 via Microsoft Planetary Computer. Seule la fenêtre de la parcelle est lue dans les COG. Nuages masqués avec SCL (S2) et QA_PIXEL (Landsat). NDVI ramené sur une grille de 10 m propre à chaque parcelle.
-- **Rendement** : shapefile zippé, CSV YieldFlo, GeoJSON. Nettoyage : zéros, vitesse < 2 km/h, demi-tours (> 30° entre deux points), valeurs hors 2 × écart interquartile, écart > 40 % à la médiane des voisins dans 15 m. Interpolation inverse distance sur la grille de 10 m.
+- **Rendement** : fichier .jddm (export ADAPT des consoles Case IH / New Holland : toutes les parcelles et saisons d'un coup, lu dans un Web Worker par `adm.js`, rendement calculé point par point à partir de la masse récoltée et de la surface, ramené aux normes d'humidité), shapefile zippé, CSV YieldFlo, GeoJSON. Nettoyage : zéros, vitesse < 2 km/h, demi-tours (> 30° entre deux points), valeurs hors 2 × écart interquartile, écart > 40 % à la médiane des voisins dans 15 m. Interpolation inverse distance sur la grille de 10 m.
 - **Zones** : k-moyennes en 3 à 5 classes sur n'importe quelle couche, lissage par filtre majoritaire, zones dessinées à la main (zone de comparaison ou rattachement à une classe). Tableau de comparaison toutes couches.
 - **Modulation** : dose par zone, bornes mini/maxi, export shapefile WGS84 (colonne `RATE`) et GeoJSON.
 
