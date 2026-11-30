@@ -274,6 +274,7 @@ async function selectField(id, keepView) {
   const b = C.bboxOf(f.rings);
   if (!keepView) map.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: 40, duration: 600 });
   S.scenes = (await DB.byField('scenes', id)).sort((a, b2) => a.date.localeCompare(b2.date));
+  if (srvCfg()) { await srvLoadField(); await srvLoadYear(+$('satYear').value); } else S.peaks = [];
   S.yields = (await DB.byField('yields', id)).sort((a, b2) => String(b2.date || b2.year).localeCompare(String(a.date || a.year)));
   S.zones = await DB.get('zones', id) || null;
   S.rx = await DB.get('rx', id) || null;
@@ -425,7 +426,7 @@ function initSatControls() {
   const mo = MOIS.map((m, i) => `<option value="${i + 1}">${m}</option>`).join('');
   $('mFrom').innerHTML = mo; $('mTo').innerHTML = mo; $('mFrom').value = '4'; $('mTo').value = '6';
 }
-$('satYear').onchange = renderSat;
+$('satYear').onchange = async () => { await srvLoadYear(+$('satYear').value); renderSat(); };
 
 async function stacSearch(src, bbox, year, maxCloud, range) {
   const body = { collections: [src.collection], bbox, datetime: range || `${year}-01-01T00:00:00Z/${year}-12-31T23:59:59Z`, limit: 200, query: { 'eo:cloud_cover': { lt: +maxCloud } } };
@@ -1124,6 +1125,7 @@ $('yieldList').onclick = async e => {
 // ---------- Zones ----------
 function layersOfField() {
   const L = [];
+  for (const p of S.peaks || []) L.push({ id: 'p:' + p.year, label: `NDVI au pic ${p.year} (${frDate(p.date)})`, grid: p.grid, kind: 'ndvi', d: 2 });
   for (const s of S.scenes.slice().reverse()) if (s.valid >= 0.8) L.push({ id: 's:' + s.key, label: sceneLabel(s), grid: s.grid, kind: 'ndvi', d: 2 });
   for (const y of S.yields) { L.push({ id: 'y:' + y.id, label: yieldLabel(y) + ' (t/ha)', grid: y.grid, kind: 'yield', d: 2 }); for (const [k, gr] of Object.entries(y.layerGrids || {})) { const i = varInfo(k); L.push({ id: 'y:' + y.id + '|' + k, label: `${i.label} · ${yieldLabel(y).replace(/^Rendement /, '')}${i.unit ? ` (${i.unit})` : ''}`, grid: gr, kind: 'yield', d: i.d }); } }
   for (const b of (S.bio || []).slice().sort((p, q) => q.date.localeCompare(p.date))) {
@@ -1440,11 +1442,13 @@ function pcDefaults() {
 }
 $('pcCrop').onchange = pcDefaults;
 $('pcProd').onchange = () => { $('pcSeed').hidden = $('pcProd').value !== 'seed'; $('pcN').hidden = $('pcProd').value !== 'N'; };
+// toutes les cartes disponibles, de la plus récente à la plus ancienne
 function pcHistory() {
   const L = [];
-  for (const y of S.yields) L.push({ id: 'y:' + y.id, label: yieldLabel(y), grid: y.grid, def: true });
-  for (const s of S.scenes.filter(s => s.sat === 'MOY')) L.push({ id: 's:' + s.key, label: sceneLabel(s), grid: s.grid, def: !S.yields.length });
-  return L;
+  for (const y of S.yields) L.push({ id: 'y:' + y.id, label: yieldLabel(y), grid: y.grid, year: +(String(y.date || y.year).slice(0, 4)) || null, def: true });
+  for (const p of S.peaks || []) L.push({ id: 'p:' + p.year, label: `NDVI au pic ${p.year}`, grid: p.grid, year: p.year, def: true });
+  for (const s of S.scenes.filter(s => s.sat === 'MOY')) L.push({ id: 's:' + s.key, label: sceneLabel(s), grid: s.grid, year: +s.date.slice(0, 4), def: !S.yields.length && !(S.peaks || []).length });
+  return L.sort((p, q) => (q.year || 0) - (p.year || 0));
 }
 function renderPreco() {
   const has = !!S.field;
@@ -1457,19 +1461,19 @@ function renderPreco() {
 }
 $('pcLayers').onchange = () => { S.pcSel = { field: S.field.id, ids: new Set([...document.querySelectorAll('[data-pc]:checked')].map(x => x.dataset.pc)) }; };
 function pcPotential(layers) {
-  const n = S.g.nx * S.g.ny, rels = [];
+  const n = S.g.nx * S.g.ny, rels = [], wts = [], y0 = new Date().getFullYear(), recent = $('pcRecent').checked;
   for (const l of layers) {
     const v = Array.from(l.grid).filter((x, i) => S.mask[i] && Number.isFinite(x));
     if (v.length < 20) continue;
     const med = C.quantile(v.sort((p, q) => p - q), 0.5); if (!(med > 0)) continue;
     const r = new Float32Array(n).fill(NaN); for (let k = 0; k < n; k++) if (S.mask[k] && Number.isFinite(l.grid[k])) r[k] = l.grid[k] / med;
-    rels.push(r);
+    rels.push(r); wts.push(recent && l.year ? Math.pow(0.85, Math.max(0, y0 - l.year)) : 1);
   }
   const P = new Float32Array(n).fill(NaN), SD = new Float32Array(n).fill(NaN);
   for (let k = 0; k < n; k++) {
     if (!S.mask[k]) continue;
-    let s = 0, s2 = 0, c = 0; for (const r of rels) if (Number.isFinite(r[k])) { s += r[k]; s2 += r[k] * r[k]; c++; }
-    if (!c) continue; P[k] = s / c; if (c >= 2) SD[k] = Math.sqrt(Math.max(0, s2 / c - (s / c) ** 2));
+    let s = 0, s2 = 0, w = 0, c = 0; rels.forEach((r, i) => { if (Number.isFinite(r[k])) { s += wts[i] * r[k]; s2 += wts[i] * r[k] * r[k]; w += wts[i]; c++; } });
+    if (!c) continue; P[k] = s / w; if (c >= 2) SD[k] = Math.sqrt(Math.max(0, s2 / w - (s / w) ** 2));
   }
   return { P, SD, n: rels.length };
 }
@@ -1520,15 +1524,118 @@ $('btnPreco').onclick = async () => {
   flash('Proposition de modulation prête.', 4000);
 };
 
+
+// ---------- Serveur de cartes (Cloudflare R2, rempli chaque nuit par GitHub Actions) ----------
+const SRV = { index: null, err: null, peaks: new Map(), years: new Map() };
+function srvCfg() { try { const c = JSON.parse(localStorage.getItem('cp-server') || 'null'); return c && c.url && c.key ? c : null; } catch (e) { return null; } }
+async function srvGet(path) {
+  const c = srvCfg(); if (!c) throw new Error('serveur non configuré');
+  const r = await fetch(`${c.url.replace(/\/+$/, '')}/${encodeURIComponent(c.key)}/${path}`, { cache: 'no-cache' });
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error('serveur : erreur ' + r.status);
+  return r.json();
+}
+async function inflate16(b64, n) {
+  const bin = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+  const buf = await new Response(new Blob([bin]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer();
+  return { arr: new Int16Array(buf), n };
+}
+async function srvLoadIndex() {
+  if (!srvCfg()) { SRV.index = null; renderServer(); return; }
+  try { SRV.index = await srvGet('index.json'); SRV.err = SRV.index ? null : 'aucune donnée pour l\'instant (la première synchronisation n\'a pas encore tourné)'; }
+  catch (e) { SRV.index = null; SRV.err = e.message; }
+  renderServer();
+}
+function srvFieldId(f) {
+  if (!SRV.index || !f) return null;
+  const m = SRV.index.fields.find(x => x.id === f.carnetId) || SRV.index.fields.find(x => slug(x.name) === f.id);
+  return m ? m.id : null;
+}
+// correspondance cellule locale → cellule de la grille du serveur (les contours peuvent venir d'AgOpenGPS ou du Carnet)
+function srvMap(sg) {
+  const g = S.g, idx = new Int32Array(g.nx * g.ny).fill(-1);
+  for (let j = 0; j < g.ny; j++) for (let i = 0; i < g.nx; i++) {
+    const k = j * g.nx + i; if (!S.mask[k]) continue;
+    const c = C.cellCenter(g, i, j), si = Math.floor((c[0] - sg.west) / sg.dLon), sj = Math.floor((sg.north - c[1]) / sg.dLat);
+    if (si >= 0 && sj >= 0 && si < sg.nx && sj < sg.ny) idx[k] = sj * sg.nx + si;
+  }
+  return idx;
+}
+function srvSlice(arr, row, ncell, idx) {
+  const out = new Float32Array(idx.length).fill(NaN), o = row * ncell;
+  for (let k = 0; k < idx.length; k++) { const s = idx[k]; if (s < 0) continue; const v = arr[o + s]; if (v !== -32768) out[k] = v / 10000; }
+  return out;
+}
+async function srvLoadField() {
+  S.peaks = [];
+  const fid = srvFieldId(S.field); if (!fid) return;
+  try {
+    const p = SRV.peaks.get(fid) || await srvGet(`fields/${encodeURIComponent(fid)}/peaks.json`);
+    if (!p || !p.grid) return;
+    SRV.peaks.set(fid, p);
+    const idx = srvMap(p.grid), ncell = p.grid.nx * p.grid.ny;
+    for (const y of p.years) {
+      const { arr } = await inflate16(y.data, ncell);
+      S.peaks.push({ year: y.year, date: y.date, n: y.n, grid: srvSlice(arr, 0, ncell, idx) });
+    }
+  } catch (e) { console.warn(e); }
+}
+async function srvLoadYear(year) {
+  const fid = srvFieldId(S.field); if (!fid || !S.field) return;
+  const key = `${fid}|${year}`, fieldId = S.field.id;
+  try {
+    let d = SRV.years.get(key);
+    if (d === undefined) { d = await srvGet(`fields/${encodeURIComponent(fid)}/${year}.json`); SRV.years.set(key, d); }
+    if (!d || !d.scenes || !S.field || S.field.id !== fieldId) return;
+    const ncell = d.grid.nx * d.grid.ny, idx = srvMap(d.grid), { arr } = await inflate16(d.data, ncell);
+    const have = new Set(S.scenes.map(s => s.id));
+    d.scenes.forEach((m, row) => {
+      if (have.has(m.id)) return;
+      const grid = srvSlice(arr, row, ncell, idx), st = C.describe(grid), inF = S.mask.reduce((a, b) => a + b, 0);
+      S.scenes.push({ key: `srv|${fieldId}|${m.id}`, fieldId, id: m.id, sat: m.sat, src: 'server', date: m.date, cloud: m.cloud, valid: inF ? st.n / inF : 0, mean: st.mean, grid });
+    });
+    S.scenes.sort((p, q) => p.date.localeCompare(q.date));
+  } catch (e) { console.warn(e); }
+}
+function renderServer() {
+  const c = srvCfg(), ix = SRV.index;
+  $('srvUrl').value = c ? c.url : ''; $('srvKey').value = c ? c.key : '';
+  let h = '';
+  if (!c) h = 'Pas encore de serveur : les images sont calculées dans ce navigateur, parcelle par parcelle.';
+  else if (SRV.err) h = `<span class="neg">${esc(SRV.err)}</span>`;
+  else if (ix) {
+    const prog = ix.progress || {}, done = Object.entries(prog).filter(([, v]) => v === 'complet').map(([k]) => k);
+    const yrs = done.map(k => +k.split('-')[1]); const oldest = yrs.length ? Math.min(...yrs) : null;
+    h = `Connecté · ${ix.fields.length} parcelles · mise à jour ${esc(new Date(ix.updated).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }))}${oldest ? ` · historique complet jusqu'à ${oldest}` : ''}.`;
+  }
+  $('srvState').innerHTML = h;
+  const g = carnetCfg();
+  $('srvSecrets').innerHTML = g ? `Pour les secrets GitHub : <b>CARNET_REPO</b> = <code>${esc(g.repo)}</code> · <b>CARNET_PATH</b> = <code>${esc(g.path)}</code> · <b>CARNET_TOKEN</b> = le jeton GitHub du Carnet (bouton ci-dessous).` : 'Connectez d\'abord le Carnet à GitHub sur cet appareil pour voir les valeurs à recopier dans les secrets.';
+  $('btnCopyToken').hidden = !g;
+}
+$('btnSrvSave').onclick = async () => {
+  const url = $('srvUrl').value.trim(), key = $('srvKey').value.trim();
+  try { if (url && key) localStorage.setItem('cp-server', JSON.stringify({ url, key })); else localStorage.removeItem('cp-server'); } catch (e) {}
+  SRV.peaks.clear(); SRV.years.clear();
+  await srvLoadIndex();
+  if (S.field) await selectField(S.field.id, true);
+};
+$('btnCopyToken').onclick = async () => {
+  const g = carnetCfg(); if (!g) return;
+  try { await navigator.clipboard.writeText(g.token); flash('Jeton copié : collez-le dans le secret CARNET_TOKEN sur GitHub.'); } catch (e) { flash('Copie impossible dans ce navigateur.'); }
+};
+
 // ---------- Démarrage ----------
 (async () => {
   initSatControls(); initBio(); initViewOpts(); initPreco();
+  srvLoadIndex();
   try { await DB.open(); } catch (e) { flash('Stockage local indisponible dans ce navigateur.', 10000); return; }
   try { const m = await DB.get('meta', 'carnet'); if (m) { CARNET.data = m.data; CARNET.when = new Date(m.when); } } catch (e) {}
   await loadSamples(); await refreshBioAll();
   await loadFields();
   refreshAll(); renderCarnet();
   if (carnetCfg()) await syncCarnet(true);
+  if (srvCfg()) { await srvLoadIndex(); if (S.field) await selectField(S.field.id, true); }
   await handleHash();
 })();
 window.CartoPlaine = { S, DB, selectField, showZones, map };

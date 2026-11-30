@@ -1,0 +1,39 @@
+# Carto Plaine : téléchargement automatique des images satellite de toutes les parcelles du Carnet.
+# Chaque nuit, et à la demande (onglet Actions > « Carto Plaine – images satellite » > Run workflow).
+# Les identifiants sont des « secrets » du dépôt (Settings > Secrets and variables > Actions) : ils ne sont jamais visibles.
+name: Carto Plaine – images satellite
+
+on:
+  schedule:
+    - cron: "17 1 * * *"   # 02 h 17 à Paris en hiver, 03 h 17 en été
+  workflow_dispatch:
+
+concurrency:
+  group: carto-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: scripts/carto_sync/requirements.txt
+      - run: pip install -r scripts/carto_sync/requirements.txt
+      - name: Synchronisation
+        run: python scripts/carto_sync/sync.py
+        env:
+          MAX_MINUTES: "320"
+          CARNET_TOKEN: ${{ secrets.CARNET_TOKEN }}
+          CARNET_REPO: ${{ secrets.CARNET_REPO }}
+          CARNET_PATH: ${{ secrets.CARNET_PATH }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          DATA_PREFIX: ${{ secrets.DATA_PREFIX }}
+          ALLOWED_ORIGINS: https://lud86.github.io

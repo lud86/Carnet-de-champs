@@ -28,3 +28,26 @@ Tout est dans le navigateur (IndexedDB). Le bouton « Exporter la sauvegarde » 
 ## Prévu ensuite
 
 Serveur (PostGIS + stockage des images), mise à jour automatique des images, Sentinel-1 et fusion S2/Landsat, import ISO-XML, export ISO-XML pour AmaTron / IntelliView, synchronisation avec le Carnet de Champs.
+
+
+## Serveur de cartes (GitHub Actions + Cloudflare R2)
+
+Chaque nuit, la tâche `.github/workflows/carto-sync.yml` lance `scripts/carto_sync/sync.py` :
+parcelles lues dans le Carnet, images Sentinel-2 (Earth Search, depuis 2015) et Landsat 4 à 9 (Planetary Computer, depuis 1984)
+traitées de la plus récente à la plus ancienne, NDVI découpé sur la grille de 10 m de chaque parcelle, NDVI au pic de chaque
+année, stockage dans un bucket Cloudflare R2. La tâche reprend là où elle s'était arrêtée : le premier remplissage de tout
+l'historique prend quelques nuits, ensuite seules les nouvelles images sont traitées.
+
+Fichiers dans le bucket, sous la clé des données (`DATA_PREFIX`) :
+- `index.json` : parcelles, années disponibles, avancement ;
+- `state.json` : images déjà traitées ;
+- `fields/<id>/<année>.json` : toutes les images de l'année (NDVI × 10 000 en entiers 16 bits, compressés zlib, base64) ;
+- `fields/<id>/peaks.json` : NDVI au pic de chaque année.
+
+Secrets du dépôt (Settings > Secrets and variables > Actions) : `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`,
+`R2_BUCKET`, `DATA_PREFIX`, `CARNET_REPO`, `CARNET_PATH`, `CARNET_TOKEN`.
+
+Règle CORS du bucket (Settings > CORS Policy) :
+`[{"AllowedOrigins":["https://lud86.github.io"],"AllowedMethods":["GET","HEAD"],"AllowedHeaders":["*"],"MaxAgeSeconds":3600}]`
+
+Essai local, sans R2 : `CARNET_FILE=carnet.json OUT_DIR=out python scripts/carto_sync/sync.py` (variable `STAC_MOCK` pour des catalogues simulés).

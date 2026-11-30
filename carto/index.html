@@ -104,6 +104,14 @@ th{font-weight:600;color:var(--mute)}
       </div>
       <p class="hint">Les champs, les interventions et les récoltes YieldFlo du Carnet sont repris ici à chaque ouverture.</p>
       <div id="fieldInfo"></div>
+      <h2>Serveur de cartes</h2>
+      <p class="hint" id="srvState"></p>
+      <div class="row">
+        <div style="flex:2 1 200px"><label for="srvUrl">Adresse publique du stockage (r2.dev)</label><input type="text" id="srvUrl" placeholder="https://pub-….r2.dev"></div>
+        <div><label for="srvKey">Clé des données</label><input type="text" id="srvKey" autocomplete="off"></div>
+      </div>
+      <div class="row"><button class="btn ghost" id="btnSrvSave">Enregistrer</button><button class="btn ghost" id="btnCopyToken">Copier le jeton du Carnet</button></div>
+      <p class="hint" id="srvSecrets"></p>
       <h2>Importer les parcelles</h2>
       <p class="hint">Choisissez le dossier <b>Fields</b> d'AgOpenGPS (tous les champs d'un coup) ou un seul dossier de champ. Les contours viennent de Boundary.txt, sinon de Field.kml. Vous pouvez aussi importer un .zip de ce dossier, un shapefile zippé, un KML ou un GeoJSON.</p>
       <div class="row">
@@ -242,7 +250,8 @@ th{font-weight:600;color:var(--mute)}
           <div><label for="pcCrop">Culture</label><select id="pcCrop"></select></div>
           <div><label for="pcProd">Modulation</label><select id="pcProd"><option value="seed">Semis (densité)</option><option value="N">Azote</option></select></div>
         </div>
-        <label>Historique utilisé</label>
+        <label>Historique utilisé (du plus récent au plus ancien)</label>
+        <label class="chk"><input type="checkbox" id="pcRecent" checked> Donner plus de poids aux années récentes (−15 % par année d'ancienneté)</label>
         <div id="pcLayers"></div>
         <div class="row">
           <div><label for="pcK">Zones de potentiel</label><select id="pcK"><option>2</option><option selected>3</option><option>4</option></select></div>
