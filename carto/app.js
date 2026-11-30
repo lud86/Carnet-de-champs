@@ -1,0 +1,913 @@
+/* Carto Plaine — interface, carte, stockage local, satellites */
+{
+'use strict';
+const C = window.Core;
+const $ = id => document.getElementById(id);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmt = (v, d = 1) => Number.isFinite(v) ? v.toLocaleString('fr-FR', { minimumFractionDigits: d, maximumFractionDigits: d }) : '–';
+const slug = s => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'parcelle';
+const MOIS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
+const frDate = iso => { const d = new Date(iso); return d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric' }); };
+
+// ---------- Stockage local (IndexedDB) ----------
+const DB = {
+  db: null,
+  open() {
+    return new Promise((res, rej) => {
+      const r = indexedDB.open('cartoplaine', 2);
+      r.onupgradeneeded = e => {
+        const d = r.result;
+        if (e.oldVersion < 1) {
+          d.createObjectStore('fields', { keyPath: 'id' });
+          d.createObjectStore('scenes', { keyPath: 'key' }).createIndex('fieldId', 'fieldId');
+          d.createObjectStore('yields', { keyPath: 'id' }).createIndex('fieldId', 'fieldId');
+          d.createObjectStore('zones', { keyPath: 'fieldId' });
+          d.createObjectStore('rx', { keyPath: 'fieldId' });
+        }
+        if (e.oldVersion < 2) d.createObjectStore('meta', { keyPath: 'k' });
+      };
+      r.onsuccess = () => { DB.db = r.result; res(); };
+      r.onerror = () => rej(r.error);
+    });
+  },
+  req(store, mode, fn) {
+    return new Promise((res, rej) => {
+      const t = DB.db.transaction(store, mode), s = t.objectStore(store), q = fn(s);
+      t.oncomplete = () => res(q && q.result); t.onerror = () => rej(t.error);
+    });
+  },
+  get: (s, k) => DB.req(s, 'readonly', st => st.get(k)),
+  put: (s, v) => DB.req(s, 'readwrite', st => st.put(v)),
+  del: (s, k) => DB.req(s, 'readwrite', st => st.delete(k)),
+  all: s => DB.req(s, 'readonly', st => st.getAll()),
+  byField: (s, id) => DB.req(s, 'readonly', st => st.index('fieldId').getAll(id)),
+  clear: s => DB.req(s, 'readwrite', st => st.clear())
+};
+
+// ---------- État ----------
+const S = { fields: [], field: null, g: null, mask: null, scenes: [], yields: [], zones: null, rx: null, shown: null, drawing: null, base: 'ortho' };
+
+// ---------- Statut / progression ----------
+function status(txt, frac) {
+  $('status').classList.toggle('on', !!txt);
+  $('statusTxt').textContent = txt || '';
+  $('statusBar').style.width = (frac == null ? 0 : Math.round(frac * 100)) + '%';
+}
+function flash(txt, ms) { status(txt); clearTimeout(flash.t); flash.t = setTimeout(() => status(''), ms || 4000); }
+
+// ---------- Carte ----------
+const map = new maplibregl.Map({
+  container: 'map',
+  style: {
+    version: 8,
+    sources: {
+      ortho: { type: 'raster', tileSize: 256, maxzoom: 19, attribution: '© IGN Géoplateforme',
+        tiles: ['https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=ORTHOIMAGERY.ORTHOPHOTOS&STYLE=normal&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&FORMAT=image/jpeg'] },
+      osm: { type: 'raster', tileSize: 256, maxzoom: 19, attribution: '© OpenStreetMap', tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'] }
+    },
+    layers: [
+      { id: 'bg', type: 'background', paint: { 'background-color': '#dfe6da' } },
+      { id: 'ortho', type: 'raster', source: 'ortho' },
+      { id: 'osm', type: 'raster', source: 'osm', layout: { visibility: 'none' } }
+    ]
+  },
+  center: [0.633, 46.233], zoom: 12, attributionControl: { compact: true }
+});
+map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
+const EMPTY = { type: 'FeatureCollection', features: [] };
+const PIX = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+const mapReady = new Promise(r => map.on('load', r));
+mapReady.then(() => {
+  map.addSource('cov', { type: 'geojson', data: EMPTY });
+  map.addLayer({ id: 'cov', type: 'fill', source: 'cov', paint: { 'fill-color': '#e0a526', 'fill-opacity': 0.45 } });
+  map.addSource('grid', { type: 'image', url: PIX, coordinates: [[0, 1], [1, 1], [1, 0], [0, 0]] });
+  map.addLayer({ id: 'grid', type: 'raster', source: 'grid', paint: { 'raster-opacity': 0.9, 'raster-resampling': 'nearest', 'raster-fade-duration': 0 }, layout: { visibility: 'none' } });
+  map.addSource('fields', { type: 'geojson', data: EMPTY });
+  map.addLayer({ id: 'fields-fill', type: 'fill', source: 'fields', paint: { 'fill-color': '#ffffff', 'fill-opacity': ['case', ['==', ['get', 'id'], ''], 0.12, 0.04] } });
+  map.addLayer({ id: 'fields-line', type: 'line', source: 'fields', paint: { 'line-color': '#ffffff', 'line-width': 1.2, 'line-opacity': 0.8 } });
+  map.addLayer({ id: 'field-sel', type: 'line', source: 'fields', filter: ['==', ['get', 'id'], ''], paint: { 'line-color': '#e0a526', 'line-width': 3 } });
+  map.addSource('zdrawn', { type: 'geojson', data: EMPTY });
+  map.addLayer({ id: 'zdrawn', type: 'line', source: 'zdrawn', paint: { 'line-color': ['get', 'color'], 'line-width': 2.5, 'line-dasharray': [2, 1] } });
+  map.addSource('draw', { type: 'geojson', data: EMPTY });
+  map.addLayer({ id: 'draw-fill', type: 'fill', source: 'draw', filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'fill-color': '#2b6cb0', 'fill-opacity': 0.2 } });
+  map.addLayer({ id: 'draw-line', type: 'line', source: 'draw', paint: { 'line-color': '#2b6cb0', 'line-width': 2 } });
+  map.addLayer({ id: 'draw-pt', type: 'circle', source: 'draw', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-radius': 5, 'circle-color': '#fff', 'circle-stroke-color': '#2b6cb0', 'circle-stroke-width': 2 } });
+  map.on('click', onMapClick);
+  map.on('mouseenter', 'fields-fill', () => { if (!S.drawing) map.getCanvas().style.cursor = 'pointer'; });
+  map.on('mouseleave', 'fields-fill', () => { map.getCanvas().style.cursor = ''; });
+});
+document.querySelectorAll('#basemap button').forEach(b => b.onclick = () => {
+  S.base = b.dataset.b;
+  document.querySelectorAll('#basemap button').forEach(x => x.classList.toggle('on', x === b));
+  map.setLayoutProperty('ortho', 'visibility', S.base === 'ortho' ? 'visible' : 'none');
+  map.setLayoutProperty('osm', 'visibility', S.base === 'osm' ? 'visible' : 'none');
+});
+
+function onMapClick(e) {
+  if (S.drawing) { S.drawing.pts.push([e.lngLat.lng, e.lngLat.lat]); renderDraw(); return; }
+  const f = map.queryRenderedFeatures(e.point, { layers: ['fields-fill'] })[0];
+  if (f && (!S.field || f.properties.id !== S.field.id)) selectField(f.properties.id);
+}
+
+// Affiche une grille de valeurs sur la parcelle
+function showGrid(values, colorFn, legend) {
+  const g = S.g;
+  const cv = document.createElement('canvas'); cv.width = g.nx; cv.height = g.ny;
+  const ctx = cv.getContext('2d'), img = ctx.createImageData(g.nx, g.ny);
+  for (let k = 0; k < values.length; k++) {
+    if (!S.mask[k]) continue;
+    const c = colorFn(values[k]);
+    if (!c) continue;
+    img.data.set([c[0], c[1], c[2], 255], k * 4);
+  }
+  ctx.putImageData(img, 0, 0);
+  map.getSource('grid').updateImage({ url: cv.toDataURL(), coordinates: [[g.west, g.north], [g.east, g.north], [g.east, g.south], [g.west, g.south]] });
+  map.setLayoutProperty('grid', 'visibility', 'visible');
+  setLegend(legend);
+}
+function hideGrid() { if (map.getLayer('grid')) map.setLayoutProperty('grid', 'visibility', 'none'); setLegend(null); S.shown = null; }
+function setLegend(l) {
+  const el = $('legend');
+  if (!l) { el.classList.remove('on'); el.innerHTML = ''; return; }
+  el.classList.add('on');
+  if (l.classes) {
+    el.innerHTML = `<b>${esc(l.title)}</b>` + l.classes.map(c => `<div class="cls"><span class="sw" style="background:rgb(${c.color})"></span>${esc(c.label)}</div>`).join('');
+  } else {
+    const stops = Array.from({ length: 11 }, (_, i) => { const c = l.fn(l.min + (l.max - l.min) * i / 10); return `rgb(${c}) ${i * 10}%`; }).join(',');
+    el.innerHTML = `<b>${esc(l.title)}</b><div class="ramp" style="background:linear-gradient(90deg,${stops})"></div><div class="ends"><span>${fmt(l.min, l.d ?? 2)}</span><span>${fmt(l.max, l.d ?? 2)}</span></div>`;
+  }
+}
+
+// ---------- Onglets ----------
+document.querySelectorAll('nav.tabs button').forEach(b => b.onclick = () => openTab(b.dataset.tab));
+function openTab(t) {
+  document.querySelectorAll('nav.tabs button').forEach(x => x.classList.toggle('on', x.dataset.tab === t));
+  document.querySelectorAll('section.tab').forEach(x => x.classList.toggle('on', x.id === 'tab-' + t));
+  if (t === 'zones') { renderZones(); if (S.zones) showZones(); }
+  if (t === 'modulation') { renderRx(); }
+}
+
+// ---------- Parcelles ----------
+async function loadFields() {
+  S.fields = (await DB.all('fields')).sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+  $('fieldSel').innerHTML = '<option value="">Choisir une parcelle…</option>' + S.fields.map(f => `<option value="${esc(f.id)}">${esc(f.name)} · ${fmt(f.areaHa, 2)} ha</option>`).join('');
+  if (S.field) $('fieldSel').value = S.field.id;
+  await mapReady;
+  map.getSource('fields').setData({ type: 'FeatureCollection', features: S.fields.map(f => ({ type: 'Feature', properties: { id: f.id, name: f.name }, geometry: { type: 'Polygon', coordinates: f.rings } })) });
+  renderFieldList();
+  if (S.fields.length && !S.field) {
+    const b = S.fields.reduce((a, f) => { const x = C.bboxOf(f.rings); return [Math.min(a[0], x[0]), Math.min(a[1], x[1]), Math.max(a[2], x[2]), Math.max(a[3], x[3])]; }, [180, 90, -180, -90]);
+    map.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: 30, duration: 0 });
+  }
+}
+function renderFieldList() {
+  const q = $('fieldSearch').value.trim() ? slug($('fieldSearch').value) : '';
+  const L = S.fields.filter(f => !q || f.id.includes(q));
+  $('fieldList').innerHTML = S.fields.length ? L.slice(0, 300).map(f => `<div class="item ${S.field && S.field.id === f.id ? 'on' : ''}" data-id="${esc(f.id)}"><div class="grow"><b>${esc(f.name)}</b><small>${fmt(f.areaHa, 2)} ha · ${esc(f.source)}${f.coverage ? ' · couverture' : ''}</small></div><button class="btn small ghost" data-act="go">Voir</button><button class="btn small danger" data-act="del" aria-label="Supprimer">✕</button></div>`).join('')
+    : '<div class="empty">Aucune parcelle. Importez le dossier Fields d\'AgOpenGPS pour commencer.</div>';
+}
+$('fieldSearch').oninput = renderFieldList;
+$('fieldList').onclick = async e => {
+  const it = e.target.closest('.item'); if (!it) return;
+  const act = e.target.dataset.act;
+  if (act === 'del') {
+    if (e.target.dataset.sure !== '1') { e.target.dataset.sure = '1'; e.target.textContent = 'Confirmer'; return; }
+    await deleteField(it.dataset.id); return;
+  }
+  selectField(it.dataset.id);
+};
+$('fieldSel').onchange = () => $('fieldSel').value ? selectField($('fieldSel').value) : null;
+
+async function deleteField(id) {
+  for (const s of await DB.byField('scenes', id)) await DB.del('scenes', s.key);
+  for (const y of await DB.byField('yields', id)) await DB.del('yields', y.id);
+  await DB.del('zones', id); await DB.del('rx', id); await DB.del('fields', id);
+  if (S.field && S.field.id === id) { S.field = null; hideGrid(); }
+  await loadFields(); refreshAll();
+}
+
+async function selectField(id, keepView) {
+  const f = S.fields.find(x => x.id === id); if (!f) return;
+  S.field = f; S.g = f.g; S.mask = C.gridMask(f.g, f.rings);
+  $('fieldSel').value = id;
+  map.setFilter('field-sel', ['==', ['get', 'id'], id]);
+  const b = C.bboxOf(f.rings);
+  if (!keepView) map.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: 40, duration: 600 });
+  S.scenes = (await DB.byField('scenes', id)).sort((a, b2) => a.date.localeCompare(b2.date));
+  S.yields = (await DB.byField('yields', id)).sort((a, b2) => String(b2.date || b2.year).localeCompare(String(a.date || a.year)));
+  S.zones = await DB.get('zones', id) || null;
+  S.rx = await DB.get('rx', id) || null;
+  map.getSource('cov').setData($('optCov').checked && f.coverage ? { type: 'FeatureCollection', features: f.coverage.map(r => ({ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [r] } })) } : EMPTY);
+  if (keepView) { refreshAll(); return; }
+  hideGrid();
+  refreshAll();
+  const last = S.scenes.filter(s => s.valid >= 0.8).pop();
+  if (last) showScene(last);
+}
+function refreshAll() {
+  renderFieldList(); renderFieldInfo(); renderSat(); renderYields(); renderZones(); renderRx(); renderDrawnOutlines();
+}
+function renderFieldInfo() {
+  const f = S.field;
+  let h = f ? `<div class="kpi"><div><b>${fmt(f.areaHa, 2)}</b><span>ha</span></div><div><b>${S.scenes.length}</b><span>images</span></div><div><b>${S.yields.length}</b><span>cartes de rendement</span></div></div>` : '';
+  if (f && f.carnetId && CARNET.data) {
+    const iv = (CARNET.data.interventions || []).filter(i => i.fieldId === f.carnetId).sort((a, b) => String(b.date).localeCompare(String(a.date)));
+    h += `<h2>Carnet de Champs</h2>` + (iv.length ? `<div class="list">${iv.slice(0, 20).map(i => `<div class="item"><div class="grow"><b>${esc(i.type || 'Intervention')}</b> <small style="display:inline">${esc(i.date ? frDate(i.date) : '')}</small><small>${esc([i.detail1, i.detail2, i.details, i.notes].filter(Boolean).join(' · '))}</small></div></div>`).join('')}</div>${iv.length > 20 ? `<p class="hint">${iv.length - 20} intervention(s) plus anciennes dans le Carnet.</p>` : ''}`
+      : '<p class="hint">Aucune intervention saisie dans le Carnet pour ce champ.</p>');
+  }
+  $('fieldInfo').innerHTML = h;
+}
+
+// Lecture d'un ensemble de fichiers (dossier ou zip) → parcelles
+async function importEntries(entries) {
+  const byDir = new Map();
+  for (const e of entries) {
+    const parts = e.path.split('/'), name = parts.pop(), dir = parts.join('/');
+    if (!byDir.has(dir)) byDir.set(dir, {});
+    byDir.get(dir)[name.toLowerCase()] = e;
+  }
+  const withCov = $('optCov').checked;
+  let n = 0, skipped = 0, k = 0;
+  for (const [dir, files] of byDir) {
+    k++; status(`Lecture des parcelles… ${k}/${byDir.size}`, k / byDir.size);
+    const name = dir.split('/').pop() || 'Parcelle';
+    let rings = null, coverage = null, source = '';
+    try {
+      if (files['field.txt'] && files['boundary.txt']) {
+        const sf = C.parseFieldTxt(await files['field.txt'].text());
+        if (sf) {
+          const plane = C.LocalPlane(sf.lat, sf.lon);
+          const r = C.parseBoundaryTxt(await files['boundary.txt'].text(), plane);
+          if (r.length) { rings = r; source = 'AgOpenGPS'; }
+          if (withCov && files['sections.txt'] && (files['sections.txt'].size || 0) < 15e6) {
+            const cov = C.parseSectionsTxt(await files['sections.txt'].text(), plane, 30000);
+            if (cov.length) coverage = cov;
+          }
+        }
+      }
+      if (!rings && files['field.kml']) {
+        const p = C.parseKml(await files['field.kml'].text());
+        if (p.length) { rings = p[0]; source = 'AgOpenGPS (KML)'; }
+      }
+    } catch (err) { console.warn(dir, err); }
+    if (!rings) { if (files['field.txt']) skipped++; continue; }
+    await saveField(name, rings, source, coverage); n++;
+  }
+  status('');
+  await loadFields();
+  flash(`${n} parcelle(s) importée(s)${skipped ? `, ${skipped} sans contour ignorée(s)` : ''}.`);
+}
+async function saveField(name, rings, source, coverage, extra) {
+  const id = slug(name);
+  const old = await DB.get('fields', id);
+  // un contour importé d'AgOpenGPS (Boundary.txt) prime sur le KML du Carnet
+  if (old && extra && extra.carnetId && /^AgOpenGPS$/.test(old.source)) { rings = old.rings; source = old.source; }
+  const g = C.makeGrid(rings, 10);
+  const sameGeom = old && JSON.stringify(old.rings) === JSON.stringify(rings);
+  if (old && !sameGeom) { // contour modifié : la grille change, on purge les couches dérivées
+    for (const s of await DB.byField('scenes', id)) await DB.del('scenes', s.key);
+    await DB.del('zones', id); await DB.del('rx', id);
+  }
+  await DB.put('fields', Object.assign({}, old || {}, { id, name, rings, areaHa: C.polygonAreaHa(rings), source, coverage: coverage || (old && old.coverage) || null, g: sameGeom ? old.g : g, updated: Date.now() }, extra || {}));
+  return id;
+}
+const fileEntry = f => ({ path: f.webkitRelativePath || f.name, size: f.size, text: () => f.text() });
+$('inDir').onchange = async e => { const fs = [...e.target.files].filter(f => /\.(txt|kml)$/i.test(f.name)); e.target.value = ''; await importEntries(fs.map(fileEntry)); };
+$('inFile').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  try {
+    if (/\.kml$/i.test(f.name)) {
+      const polys = C.parseKml(await f.text());
+      for (let i = 0; i < polys.length; i++) await saveField(polys.length > 1 ? `${f.name.replace(/\.kml$/i, '')} ${i + 1}` : f.name.replace(/\.kml$/i, ''), polys[i], 'KML');
+      await loadFields(); flash(`${polys.length} parcelle(s) importée(s).`); return;
+    }
+    if (/\.(geo)?json$/i.test(f.name)) { await importPolygonsGeoJSON(JSON.parse(await f.text()), f.name, 'GeoJSON'); return; }
+    const zip = await JSZip.loadAsync(await f.arrayBuffer());
+    const names = Object.keys(zip.files);
+    if (names.some(n => /\.shp$/i.test(n)) && !names.some(n => /boundary\.txt$/i.test(n))) {
+      await importPolygonsGeoJSON(await shp(await f.arrayBuffer()), f.name, 'Shapefile'); return;
+    }
+    const entries = names.filter(n => !zip.files[n].dir && /\.(txt|kml)$/i.test(n)).map(n => ({ path: n, size: zip.files[n]._data ? zip.files[n]._data.uncompressedSize : 0, text: () => zip.files[n].async('string') }));
+    await importEntries(entries);
+  } catch (err) { console.error(err); flash('Import impossible : ' + err.message, 8000); }
+};
+async function importPolygonsGeoJSON(gj, fname, source) {
+  const fc = Array.isArray(gj) ? { features: gj.flatMap(x => x.features) } : gj;
+  let n = 0;
+  for (const [i, ft] of (fc.features || []).entries()) {
+    const g = ft.geometry; if (!g) continue;
+    const polys = g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [];
+    const p = ft.properties || {};
+    const nm = p.NOM || p.Nom || p.nom || p.NAME || p.Name || p.name || p.LIBELLE || p.ILOT || `${fname.replace(/\.\w+$/, '')} ${i + 1}`;
+    for (const [j, rings] of polys.entries()) { await saveField(polys.length > 1 ? `${nm} ${j + 1}` : String(nm), rings.map(r => C.closeRing(r.map(c => [c[0], c[1]]))), source); n++; }
+  }
+  await loadFields(); flash(`${n} parcelle(s) importée(s).`);
+}
+$('optCov').onchange = () => { if (S.field) selectField(S.field.id); };
+
+// ---------- Sauvegarde ----------
+function download(name, data, type) {
+  const blob = data instanceof Blob ? data : new Blob([data], { type: type || 'application/octet-stream' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+}
+const TA = { Float32Array, Float64Array, Int16Array, Uint8Array };
+$('btnBackup').onclick = async () => {
+  const out = {}; for (const s of ['fields', 'scenes', 'yields', 'zones', 'rx']) out[s] = await DB.all(s);
+  const json = JSON.stringify({ app: 'cartoplaine', v: 1, date: new Date().toISOString(), data: out }, (k, v) => ArrayBuffer.isView(v) ? { __ta: v.constructor.name, d: Array.from(v, x => Number.isFinite(x) ? x : null) } : v);
+  download(`cartoplaine-${new Date().toISOString().slice(0, 10)}.json`, json, 'application/json');
+};
+$('inRestore').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  try {
+    const obj = JSON.parse(await f.text(), (k, v) => v && v.__ta && TA[v.__ta] ? TA[v.__ta].from(v.d, x => x === null ? NaN : x) : v);
+    if (obj.app !== 'cartoplaine') throw new Error('fichier non reconnu');
+    for (const s of Object.keys(obj.data)) for (const r of obj.data[s]) await DB.put(s, r);
+    S.field = null; await loadFields(); refreshAll(); flash('Sauvegarde restaurée.');
+  } catch (err) { flash('Restauration impossible : ' + err.message, 8000); }
+};
+
+// ---------- Satellites ----------
+const SRC = {
+  S2: { label: 'Sentinel-2', search: 'https://earth-search.aws.element84.com/v1/search', collection: 'sentinel-2-l2a', red: 'red', nir: 'nir', qa: 'scl', scale: 1e-4, offset: 0,
+    valid: v => v === 4 || v === 5 || v === 6, sat: it => (it.properties.platform || '').includes('2b') ? 'S2B' : (it.properties.platform || '').includes('2c') ? 'S2C' : 'S2A' },
+  L: { label: 'Landsat', search: 'https://planetarycomputer.microsoft.com/api/stac/v1/search', collection: 'landsat-c2-l2', red: 'red', nir: 'nir08', qa: 'qa_pixel', scale: 2.75e-5, offset: -0.2,
+    valid: v => v !== 0 && (v & 63) === 0, sat: it => (it.properties.platform || '').includes('9') ? 'L9' : 'L8', token: 'https://planetarycomputer.microsoft.com/api/sas/v1/token/landsat-c2-l2' }
+};
+const SAT_COLOR = { S2A: '#1f5f3a', S2B: '#1f5f3a', S2C: '#1f5f3a', L8: '#2b6cb0', L9: '#2b6cb0', MOY: '#e0a526' };
+let pool = null; try { pool = new GeoTIFF.Pool(); } catch (e) { pool = null; }
+let pcToken = null;
+
+function initSatControls() {
+  const y = new Date().getFullYear();
+  $('satYear').innerHTML = Array.from({ length: y - 2012 }, (_, i) => y - i).map(v => `<option>${v}</option>`).join('');
+  const mo = MOIS.map((m, i) => `<option value="${i + 1}">${m}</option>`).join('');
+  $('mFrom').innerHTML = mo; $('mTo').innerHTML = mo; $('mFrom').value = '4'; $('mTo').value = '6';
+}
+$('satYear').onchange = renderSat;
+
+async function stacSearch(src, bbox, year, maxCloud) {
+  const body = { collections: [src.collection], bbox, datetime: `${year}-01-01T00:00:00Z/${year}-12-31T23:59:59Z`, limit: 200, query: { 'eo:cloud_cover': { lt: +maxCloud } } };
+  if (src === SRC.L) body.query.platform = { in: ['landsat-8', 'landsat-9'] };
+  let url = src.search, items = [], opts = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+  for (let page = 0; page < 6 && url; page++) {
+    const r = await fetch(url, opts);
+    if (!r.ok) throw new Error(`${src.label} : recherche refusée (${r.status})`);
+    const j = await r.json(); items = items.concat(j.features || []);
+    const next = (j.links || []).find(l => l.rel === 'next');
+    if (!next) break;
+    url = next.href;
+    opts = next.method === 'POST' || next.body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({}, body, next.body || {})) } : { method: 'GET' };
+  }
+  return items;
+}
+function footprintContains(item, bbox) {
+  const g = item.geometry; if (!g) return true;
+  const polys = g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [];
+  const corners = [[bbox[0], bbox[1]], [bbox[2], bbox[1]], [bbox[2], bbox[3]], [bbox[0], bbox[3]]];
+  return corners.every(c => polys.some(p => C.pointInPolygon(c[0], c[1], p)));
+}
+function epsgOf(item, asset) {
+  const p = Object.assign({}, item.properties, asset);
+  if (p['proj:epsg']) return +p['proj:epsg'];
+  if (p['proj:code']) return +String(p['proj:code']).split(':').pop();
+  return null;
+}
+function projDef(epsg) {
+  if (epsg >= 32601 && epsg <= 32660) return `+proj=utm +zone=${epsg - 32600} +datum=WGS84 +units=m +no_defs`;
+  if (epsg >= 32701 && epsg <= 32760) return `+proj=utm +zone=${epsg - 32700} +south +datum=WGS84 +units=m +no_defs`;
+  throw new Error('projection non gérée EPSG:' + epsg);
+}
+async function readWindow(href, toXY) {
+  const tiff = await GeoTIFF.fromUrl(href, { allowFullFile: false });
+  const img = await tiff.getImage();
+  const [ox, oy] = img.getOrigin(), [rx, ry] = img.getResolution(), W = img.getWidth(), H = img.getHeight();
+  const g = S.g;
+  const pts = [[g.west, g.north], [g.east, g.north], [g.east, g.south], [g.west, g.south]].map(c => toXY(c[0], c[1]));
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+  let x0 = Math.floor((Math.min(...xs) - ox) / rx) - 1, x1 = Math.ceil((Math.max(...xs) - ox) / rx) + 1;
+  let y0 = Math.floor((Math.max(...ys) - oy) / ry) - 1, y1 = Math.ceil((Math.min(...ys) - oy) / ry) + 1;
+  x0 = Math.max(0, x0); y0 = Math.max(0, y0); x1 = Math.min(W, x1); y1 = Math.min(H, y1);
+  if (x1 <= x0 || y1 <= y0) return null;
+  const ras = await img.readRasters({ window: [x0, y0, x1, y1], samples: [0], pool });
+  return { data: ras[0], info: { ox: ox + x0 * rx, oy: oy + y0 * ry, rx, ry, w: x1 - x0, h: y1 - y0 } };
+}
+async function processItem(item, srcKey) {
+  const src = SRC[srcKey];
+  const sign = h => srcKey === 'L' && pcToken ? h + (h.includes('?') ? '&' : '?') + pcToken : h;
+  const A = item.assets, aR = A[src.red], aN = A[src.nir], aQ = A[src.qa];
+  if (!aR || !aN || !aQ) throw new Error('bandes manquantes');
+  const epsg = epsgOf(item, aR); if (!epsg) throw new Error('projection inconnue');
+  const P = proj4('EPSG:4326', projDef(epsg));
+  const toXY = (lon, lat) => P.forward([lon, lat]);
+  const [r, n, q] = await Promise.all([aR, aN, aQ].map(a => readWindow(sign(a.href), toXY)));
+  if (!r || !n || !q) return null;
+  const band = a => { const b = (a['raster:bands'] || [])[0] || {}; return { s: b.scale ?? src.scale, o: b.offset ?? src.offset }; };
+  let br = band(aR), bn = band(aN);
+  if (srcKey === 'S2' && aR['raster:bands'] === undefined && +(item.properties['s2:processing_baseline'] || 0) >= 4 && !item.properties['earthsearch:boa_offset_applied']) { br.o = bn.o = -0.1; }
+  const g = S.g, m = S.mask;
+  const gr = C.sampleToGrid(r.data, r.info, g, m, toXY, 0), gn = C.sampleToGrid(n.data, n.info, g, m, toXY, 0), gq = C.sampleToGrid(q.data, q.info, g, m, toXY);
+  const nd = new Float32Array(gr.length).fill(NaN);
+  let inField = 0, ok = 0, sum = 0;
+  for (let k = 0; k < nd.length; k++) {
+    if (!m[k]) continue; inField++;
+    if (!src.valid(gq[k])) continue;
+    const R = gr[k] * br.s + br.o, N = gn[k] * bn.s + bn.o;
+    if (!(R + N > 0)) continue;
+    const v = (N - R) / (N + R);
+    if (v < -1 || v > 1) continue;
+    nd[k] = v; ok++; sum += v;
+  }
+  return { key: S.field.id + '|' + item.id, fieldId: S.field.id, id: item.id, sat: src.sat(item), src: srcKey, date: item.properties.datetime, cloud: item.properties['eo:cloud_cover'], valid: inField ? ok / inField : 0, mean: ok ? sum / ok : NaN, grid: nd };
+}
+$('btnSat').onclick = async () => {
+  if (!S.field) return;
+  const btn = $('btnSat'); btn.disabled = true;
+  const yv = +$('satYear').value, maxCloud = $('satCloud').value, b = C.bboxOf(S.field.rings);
+  const srcs = [$('srcS2').checked && 'S2', $('srcL').checked && 'L'].filter(Boolean);
+  const errors = [];
+  try {
+    let todo = [];
+    for (const sk of srcs) {
+      status(`Recherche des images ${SRC[sk].label} ${yv}…`);
+      try {
+        if (sk === 'L' && !pcToken) { const t = await fetch(SRC.L.token); if (!t.ok) throw new Error('jeton Planetary Computer refusé'); pcToken = (await t.json()).token; }
+        const items = (await stacSearch(SRC[sk], b, yv, maxCloud)).filter(it => footprintContains(it, b));
+        const best = new Map();
+        for (const it of items) { const k = sk + (it.properties.platform || '') + it.properties.datetime.slice(0, 10); if (!best.has(k) || it.properties['eo:cloud_cover'] < best.get(k).properties['eo:cloud_cover']) best.set(k, it); }
+        todo = todo.concat([...best.values()].map(it => ({ it, sk })));
+      } catch (err) { errors.push(`${SRC[sk].label} : ${err.message}`); }
+    }
+    const have = new Set(S.scenes.map(s => s.id));
+    todo = todo.filter(t => !have.has(t.it.id)).sort((a, c) => a.it.properties.datetime.localeCompare(c.it.properties.datetime));
+    let done = 0, fails = 0;
+    const worker = async () => {
+      while (todo.length) {
+        const t = todo.shift();
+        try {
+          const sc = await processItem(t.it, t.sk);
+          if (sc) { await DB.put('scenes', sc); S.scenes.push(sc); }
+        } catch (err) { fails++; console.warn(t.it.id, err); if (fails === 1) errors.push(err.message); }
+        done++; status(`Calcul du NDVI… ${done} image(s), ${todo.length} restante(s)`, done / (done + todo.length));
+        if (done % 4 === 0) renderSat();
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+    S.scenes.sort((a, c) => a.date.localeCompare(c.date));
+    status('');
+    flash(`${done - fails} image(s) ajoutée(s)${fails ? `, ${fails} en échec` : ''}.${errors.length ? ' ' + errors.join(' · ') : ''}`, errors.length ? 10000 : 4000);
+  } catch (err) { status(''); flash('Erreur : ' + err.message, 10000); }
+  btn.disabled = false; renderSat(); renderFieldInfo();
+};
+function sceneLabel(s) { return s.sat === 'MOY' ? `NDVI moyen ${s.label}` : `NDVI ${s.sat} ${frDate(s.date)}`; }
+function showScene(s) {
+  S.shown = { kind: 'scene', id: s.key };
+  showGrid(s.grid, C.ndviColor, { title: sceneLabel(s) + (s.sat === 'MOY' ? '' : ` · ${Math.round(s.valid * 100)} % visible`), fn: C.ndviColor, min: 0, max: 1 });
+  renderSat();
+}
+function renderSat() {
+  const has = !!S.field;
+  $('satNoField').hidden = has; $('satBody').hidden = !has;
+  if (!has) return;
+  const y = $('satYear').value;
+  const sc = S.scenes.filter(s => s.sat !== 'MOY' && s.date.startsWith(y));
+  drawChart(sc, y);
+  const means = S.scenes.filter(s => s.sat === 'MOY');
+  const clear = sc.filter(s => s.valid >= 0.8).reverse();
+  $('sceneList').innerHTML = means.concat(clear).map(s => `<div class="item ${S.shown && S.shown.id === s.key ? 'on' : ''}" data-key="${esc(s.key)}"><span class="sw" style="background:${SAT_COLOR[s.sat] || '#888'}"></span><div class="grow"><b>${esc(sceneLabel(s))}</b><small>NDVI moyen ${fmt(s.mean, 2)}${s.sat === 'MOY' ? ` · ${s.n} images` : ` · ${Math.round(s.valid * 100)} % visible`}</small></div>${s.sat === 'MOY' ? '<button class="btn small danger" data-act="del">✕</button>' : ''}</div>`).join('')
+    || '<div class="empty">Aucune image claire pour cette année. Lancez la récupération.</div>';
+}
+$('sceneList').onclick = async e => {
+  const it = e.target.closest('.item'); if (!it) return;
+  const s = S.scenes.find(x => x.key === it.dataset.key); if (!s) return;
+  if (e.target.dataset.act === 'del') { await DB.del('scenes', s.key); S.scenes = S.scenes.filter(x => x !== s); if (S.shown && S.shown.id === s.key) hideGrid(); renderSat(); return; }
+  showScene(s);
+};
+function drawChart(sc, year) {
+  const box = $('ndviChart'), svg = box.querySelector('svg');
+  const W = box.clientWidth || 360, H = box.clientHeight || 190, l = 30, r = 8, t = 10, b = 22;
+  const t0 = Date.parse(`${year}-01-01`), t1 = Date.parse(`${+year + 1}-01-01`);
+  const X = d => l + (Date.parse(d) - t0) / (t1 - t0) * (W - l - r), Y = v => t + (1 - Math.max(0, Math.min(1, v))) * (H - t - b);
+  let h = '';
+  for (const v of [0, 0.25, 0.5, 0.75, 1]) h += `<line x1="${l}" x2="${W - r}" y1="${Y(v)}" y2="${Y(v)}" stroke="currentColor" opacity=".12"/><text x="${l - 4}" y="${Y(v) + 4}" font-size="10" text-anchor="end" fill="currentColor" opacity=".6">${v}</text>`;
+  for (let m = 0; m < 12; m += (W < 420 ? 2 : 1)) { const x = X(`${year}-${String(m + 1).padStart(2, '0')}-01`); h += `<text x="${x + 2}" y="${H - 6}" font-size="10" fill="currentColor" opacity=".6">${MOIS[m].slice(0, 3)}</text>`; }
+  const good = sc.filter(s => s.valid >= 0.5 && Number.isFinite(s.mean));
+  if (good.length > 1) h += `<polyline fill="none" stroke="#1f5f3a" stroke-width="1.5" opacity=".7" points="${good.map(s => `${X(s.date)},${Y(s.mean)}`).join(' ')}"/>`;
+  for (const s of sc) {
+    if (!Number.isFinite(s.mean)) continue;
+    const okv = s.valid >= 0.5, col = SAT_COLOR[s.sat] || '#888', on = S.shown && S.shown.id === s.key;
+    h += `<circle data-key="${esc(s.key)}" cx="${X(s.date)}" cy="${Y(s.mean)}" r="${on ? 6 : 4.5}" fill="${okv ? col : 'none'}" stroke="${okv ? '#fff' : '#999'}" stroke-width="${on ? 2 : 1}" style="cursor:pointer"><title>${esc(sceneLabel(s))} · ${fmt(s.mean, 2)} · ${Math.round(s.valid * 100)} % visible</title></circle>`;
+  }
+  if (!sc.length) h += `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" font-size="13" fill="currentColor" opacity=".55">Pas encore d'images pour ${esc(year)}</text>`;
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.innerHTML = h;
+}
+$('ndviChart').onclick = e => { const k = e.target.dataset && e.target.dataset.key; const s = k && S.scenes.find(x => x.key === k); if (s) showScene(s); };
+new ResizeObserver(() => S.field && renderSat()).observe($('ndviChart'));
+$('btnMean').onclick = async () => {
+  if (!S.field) return;
+  const y = $('satYear').value, a = +$('mFrom').value, b = +$('mTo').value;
+  const sel = S.scenes.filter(s => s.sat !== 'MOY' && s.date.startsWith(y) && s.valid >= 0.9).filter(s => { const m = +s.date.slice(5, 7); return a <= b ? m >= a && m <= b : m >= a || m <= b; });
+  if (!sel.length) { flash('Aucune image claire sur cette période. Récupérez les images de l\'année ou élargissez la période.', 7000); return; }
+  const n = S.g.nx * S.g.ny, sum = new Float64Array(n), cnt = new Uint16Array(n);
+  for (const s of sel) for (let k = 0; k < n; k++) if (Number.isFinite(s.grid[k])) { sum[k] += s.grid[k]; cnt[k]++; }
+  const grid = new Float32Array(n).fill(NaN); for (let k = 0; k < n; k++) if (cnt[k]) grid[k] = sum[k] / cnt[k];
+  const label = `${MOIS[a - 1].slice(0, 4)}.–${MOIS[b - 1].slice(0, 4)}. ${y}`;
+  const sc = { key: `${S.field.id}|moy-${y}-${a}-${b}`, fieldId: S.field.id, id: `moy-${y}-${a}-${b}`, sat: 'MOY', label, n: sel.length, date: `${y}-${String(b).padStart(2, '0')}-28T00:00:00Z`, valid: 1, mean: C.describe(grid).mean, grid };
+  await DB.put('scenes', sc);
+  S.scenes = S.scenes.filter(s => s.key !== sc.key).concat(sc).sort((p, q) => p.date.localeCompare(q.date));
+  showScene(sc);
+};
+
+// ---------- Rendement ----------
+let pendingYield = null;
+$('inYield').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  try {
+    status('Lecture du fichier…');
+    let rows = [];
+    if (/\.(csv|txt)$/i.test(f.name)) {
+      const { head, rows: R } = C.parseCsv(await f.text());
+      const la = head.find(h => /^lat/i.test(h)), lo = head.find(h => /^(lon|lng|long)/i.test(h));
+      if (!la || !lo) throw new Error('colonnes Latitude / Longitude introuvables');
+      rows = R.map(r => Object.assign({ __lon: r[lo], __lat: r[la] }, r));
+    } else {
+      let gj = /\.zip$/i.test(f.name) ? await shp(await f.arrayBuffer()) : JSON.parse(await f.text());
+      if (Array.isArray(gj)) gj = { features: gj.flatMap(x => x.features) };
+      for (const ft of gj.features || []) {
+        const g = ft.geometry; if (!g) continue;
+        let c = null;
+        if (g.type === 'Point') c = g.coordinates;
+        else if (g.type === 'Polygon') { const r = g.coordinates[0]; c = [r.reduce((a, p) => a + p[0], 0) / r.length, r.reduce((a, p) => a + p[1], 0) / r.length]; }
+        else if (g.type === 'MultiPolygon') { const r = g.coordinates[0][0]; c = [r.reduce((a, p) => a + p[0], 0) / r.length, r.reduce((a, p) => a + p[1], 0) / r.length]; }
+        if (c) rows.push(Object.assign({ __lon: c[0], __lat: c[1] }, ft.properties));
+      }
+    }
+    rows = rows.filter(r => Number.isFinite(r.__lon) && Number.isFinite(r.__lat));
+    if (!rows.length) throw new Error('aucun point lu');
+    if (Math.abs(rows[0].__lon) > 180 || Math.abs(rows[0].__lat) > 90) throw new Error('coordonnées non géographiques : exportez le fichier en WGS84 (EPSG:4326)');
+    const keys = Object.keys(rows[0]).filter(k => !k.startsWith('__') && rows.slice(0, 50).some(r => Number.isFinite(r[k])));
+    const attr = C.guessYieldAttr(keys);
+    // parcelle la plus probable
+    const sample = rows.filter((_, i) => i % Math.max(1, Math.floor(rows.length / 300)) === 0);
+    let bestF = null, bestN = 0;
+    for (const fl of S.fields) {
+      const b = C.bboxOf(fl.rings);
+      const nIn = sample.filter(r => r.__lon >= b[0] && r.__lon <= b[2] && r.__lat >= b[1] && r.__lat <= b[3] && C.pointInPolygon(r.__lon, r.__lat, fl.rings)).length;
+      if (nIn > bestN) { bestN = nIn; bestF = fl; }
+    }
+    const yr = (f.name.match(/20\d\d/) || [])[0] || (String(Object.values(rows[0]).find(v => /20\d\d-\d\d/.test(String(v))) || '').match(/20\d\d/) || [])[0] || String(new Date().getFullYear());
+    pendingYield = { rows, keys, name: f.name };
+    status('');
+    $('yieldForm').innerHTML = `<div class="item" style="display:block;margin-top:10px"><b>${esc(f.name)}</b><small>${rows.length.toLocaleString('fr-FR')} points lus</small>
+      <label for="yAttr">Colonne du rendement</label><select id="yAttr">${keys.map(k => `<option ${k === attr ? 'selected' : ''}>${esc(k)}</option>`).join('')}</select>
+      <div class="row"><div><label for="yUnit">Unité du fichier</label><select id="yUnit"><option value="1">t/ha</option><option value="0.1">q/ha</option><option value="0.001">kg/ha</option></select></div>
+      <div><label for="yYear">Année</label><input type="text" id="yYear" value="${esc(yr)}"></div></div>
+      <div class="row"><div><label for="yCrop">Culture</label><input type="text" id="yCrop" placeholder="Blé, maïs semence…"></div>
+      <div><label for="yField">Parcelle</label><select id="yField">${S.fields.map(fl => `<option value="${esc(fl.id)}" ${bestF && fl.id === bestF.id ? 'selected' : ''}>${esc(fl.name)}</option>`).join('')}</select></div></div>
+      <p class="hint" id="yGuess"></p>
+      <div class="row"><button class="btn" id="yGo">Nettoyer et importer</button><button class="btn ghost" id="yCancel">Annuler</button></div></div>`;
+    const setGuess = () => { const g = C.guessUnitFactor(rows.slice(0, 2000).map(r => r[$('yAttr').value])); $('yUnit').value = String(g.f); $('yGuess').textContent = `Valeur médiane ${fmt(C.describe(rows.slice(0, 2000).map(r => r[$('yAttr').value])).median, 1)} : unité supposée ${g.unit}. Corrigez si besoin.`; };
+    $('yAttr').onchange = setGuess; setGuess();
+    if (!S.fields.length) $('yGuess').textContent += ' Importez d\'abord les parcelles.';
+    $('yCancel').onclick = () => { pendingYield = null; $('yieldForm').innerHTML = ''; };
+    $('yGo').onclick = importYield;
+  } catch (err) { status(''); flash('Lecture impossible : ' + err.message, 8000); }
+};
+async function importYield() {
+  const p = pendingYield; if (!p) return;
+  const fl = S.fields.find(x => x.id === $('yField').value); if (!fl) { flash('Choisissez une parcelle.'); return; }
+  const attr = $('yAttr').value, fac = +$('yUnit').value;
+  const k0 = p.keys, spd = k0.find(k => /speed|vitesse/i.test(k)), hd = k0.find(k => /heading|track|^cap$|^dir/i.test(k));
+  status('Nettoyage et interpolation…');
+  await new Promise(r => setTimeout(r, 30));
+  const pts = p.rows.map(r => ({ lon: r.__lon, lat: r.__lat, v: +r[attr] * fac, speed: spd ? +r[spd] : NaN, heading: hd ? +r[hd] : NaN }));
+  const cl = C.cleanYield(pts);
+  const g = fl.g, mask = C.gridMask(g, fl.rings);
+  const inField = cl.points.filter(q => C.pointInPolygon(q.lon, q.lat, fl.rings));
+  const grid = C.idwToGrid(inField, g, mask);
+  const xy = new Float64Array(inField.length * 3); inField.forEach((q, i) => { xy[i * 3] = q.lon; xy[i * 3 + 1] = q.lat; xy[i * 3 + 2] = q.v; });
+  const d = C.describe(grid);
+  const rec = { id: `${fl.id}|${Date.now()}`, fieldId: fl.id, name: p.name, year: $('yYear').value.trim(), crop: $('yCrop').value.trim(), unit: 't/ha', nRaw: p.rows.length, nKept: inField.length, reasons: cl.reasons, pts: xy, grid, mean: d.mean, created: Date.now() };
+  await DB.put('yields', rec);
+  pendingYield = null; $('yieldForm').innerHTML = ''; status('');
+  if (!S.field || S.field.id !== fl.id) await selectField(fl.id); else { S.yields.unshift(rec); refreshAll(); }
+  const y = S.yields.find(x => x.id === rec.id); if (y) showYield(y);
+  flash(`${rec.nKept.toLocaleString('fr-FR')} points gardés sur ${rec.nRaw.toLocaleString('fr-FR')} · moyenne ${fmt(d.mean, 2)} t/ha.`, 6000);
+}
+function yieldLabel(y) { return `Rendement ${y.date ? frDate(y.date) : y.year}${y.crop ? ' ' + y.crop : ''}`; }
+function showYield(y) {
+  const d = C.describe(y.grid), lo = d.p5, hi = d.p95;
+  const fn = v => C.relColor((v - lo) / (hi - lo || 1));
+  S.shown = { kind: 'yield', id: y.id };
+  showGrid(y.grid, fn, { title: yieldLabel(y) + ' (t/ha)', fn, min: lo, max: hi, d: 1 });
+  renderYields();
+}
+function renderYields() {
+  $('yieldList').innerHTML = !S.field ? '<div class="empty">Sélectionnez une parcelle pour voir ses cartes.</div>'
+    : S.yields.length ? S.yields.map(y => { const r = y.reasons || {}; return `<div class="item ${S.shown && S.shown.id === y.id ? 'on' : ''}" data-id="${esc(y.id)}"><div class="grow"><b>${esc(yieldLabel(y))}</b><small>${y.carnet ? `${fmt(y.mean, 2)} t/ha · ${fmt(y.tonnes, 1)} t sur ${fmt(y.ha, 2)} ha${Number.isFinite(y.moist) ? ` · ${fmt(y.moist, 1)} % hum.` : ''} · YieldFlo, via le Carnet` : `${fmt(y.mean, 2)} t/ha · ${y.nKept.toLocaleString('fr-FR')} / ${y.nRaw.toLocaleString('fr-FR')} points gardés · retirés : ${r.nul || 0} nuls, ${(r.vitesse || 0) + (r.virage || 0)} arrêts/virages, ${(r.aberrant || 0) + (r.local || 0)} aberrants`}</small></div>${y.carnet ? '' : '<button class="btn small danger" data-act="del">✕</button>'}</div>`; }).join('')
+      : '<div class="empty">Aucune carte de rendement pour cette parcelle.</div>';
+}
+$('yieldList').onclick = async e => {
+  const it = e.target.closest('.item'); if (!it) return;
+  const y = S.yields.find(x => x.id === it.dataset.id); if (!y) return;
+  if (e.target.dataset.act === 'del') {
+    if (e.target.dataset.sure !== '1') { e.target.dataset.sure = '1'; e.target.textContent = 'Confirmer'; return; }
+    await DB.del('yields', y.id); S.yields = S.yields.filter(x => x !== y); if (S.shown && S.shown.id === y.id) hideGrid(); refreshAll(); return;
+  }
+  showYield(y);
+};
+
+// ---------- Zones ----------
+function layersOfField() {
+  const L = [];
+  for (const s of S.scenes.slice().reverse()) if (s.valid >= 0.8) L.push({ id: 's:' + s.key, label: sceneLabel(s), grid: s.grid, kind: 'ndvi', d: 2 });
+  for (const y of S.yields) L.push({ id: 'y:' + y.id, label: yieldLabel(y) + ' (t/ha)', grid: y.grid, kind: 'yield', d: 2 });
+  return L;
+}
+function composeZones(z) {
+  const grid = new Int16Array(z.base);
+  for (const d of z.drawn || []) C.burnPolygon(grid, S.g, S.mask, d.rings, d.target);
+  return grid;
+}
+function zoneDefs(z) {
+  const defs = (z.defs || []).slice(), grid = composeZones(z);
+  if (grid.some((v, k) => S.mask[k] && v === 0)) defs.push({ id: 0, name: 'Reste de la parcelle', color: [190, 190, 190] });
+  return defs;
+}
+async function saveZones() { S.zones.fieldId = S.field.id; await DB.put('zones', S.zones); }
+$('btnZones').onclick = async () => {
+  const L = layersOfField(), src = L.find(l => l.id === $('zSrc').value);
+  if (!src) { flash('Choisissez une couche source.'); return; }
+  const k = +$('zK').value, centers = C.kmeans1d(Array.from(src.grid).filter((v, i) => S.mask[i]), k);
+  if (centers.length < k) { flash('Pas assez de données pour créer les zones.'); return; }
+  let cls = C.classify(src.grid, S.mask, centers);
+  if ($('zSmooth').checked) cls = C.majorityFilter(cls, S.g, 2);
+  cls = C.fillGaps(cls, S.mask, S.g);
+  const names = { 3: ['faible', 'moyenne', 'forte'], 4: ['faible', 'moyenne −', 'moyenne +', 'forte'], 5: ['très faible', 'faible', 'moyenne', 'forte', 'très forte'] }[k];
+  const keepDrawn = (S.zones && S.zones.drawn || []).filter(d => d.target >= 100);
+  const oldDefs = (S.zones && S.zones.defs || []).filter(d => d.id >= 100);
+  S.zones = { fieldId: S.field.id, src: src.id, srcLabel: src.label, k, centers, base: cls, defs: names.map((n, i) => ({ id: i + 1, name: `Zone ${i + 1} · ${n}`, color: C.classColor(i + 1, k), center: centers[i] })).concat(oldDefs), drawn: keepDrawn };
+  await saveZones(); showZones(); renderZones(); renderRx();
+};
+function showZones() {
+  if (!S.zones || !S.field) return;
+  const grid = composeZones(S.zones), defs = zoneDefs(S.zones), col = {};
+  defs.forEach(d => col[d.id] = d.color);
+  S.shown = { kind: 'zones' };
+  showGrid(grid, v => col[v] || null, { title: 'Zones' + (S.zones.srcLabel ? ` · ${S.zones.srcLabel}` : ''), classes: defs.map(d => ({ color: d.color, label: d.name })) });
+  renderDrawnOutlines();
+}
+function renderDrawnOutlines() {
+  if (!map.getSource('zdrawn')) return;
+  const z = S.zones, defs = z ? z.defs : [];
+  map.getSource('zdrawn').setData(z && S.field ? { type: 'FeatureCollection', features: (z.drawn || []).map(d => ({ type: 'Feature', properties: { color: `rgb(${(defs.find(x => x.id === d.target) || { color: [43, 108, 176] }).color})` }, geometry: { type: 'Polygon', coordinates: d.rings } })) } : EMPTY);
+}
+function renderZones() {
+  const has = !!S.field;
+  $('zNoField').hidden = has; $('zBody').hidden = !has;
+  if (!has) return;
+  const L = layersOfField();
+  const prev = $('zSrc').value;
+  $('zSrc').innerHTML = L.length ? L.map(l => `<option value="${esc(l.id)}">${esc(l.label)}</option>`).join('') : '<option value="">Aucune couche : récupérez des images ou importez un rendement</option>';
+  if (L.some(l => l.id === prev)) $('zSrc').value = prev;
+  else { const m = L.find(l => l.label.startsWith('NDVI moyen')); if (m) $('zSrc').value = m.id; }
+  const z = S.zones;
+  if (!z) { $('zoneList').innerHTML = ''; $('zLayers').innerHTML = ''; $('zTable').innerHTML = '<div class="empty">Pas encore de zones pour cette parcelle.</div>'; return; }
+  const grid = composeZones(z), defs = zoneDefs(z);
+  const area = C.zoneStats(grid, null, S.g, S.mask);
+  $('zoneList').innerHTML = defs.map(d => `<div class="item" data-id="${d.id}"><span class="sw" style="background:rgb(${d.color})"></span><div class="grow">${d.id ? `<input type="text" value="${esc(d.name)}" data-act="name" aria-label="Nom de la zone" style="min-height:34px;padding:4px 8px">` : `<b>${esc(d.name)}</b>`}<small>${fmt(area[d.id] ? area[d.id].areaHa : 0, 2)} ha</small></div>${d.id >= 100 ? '<button class="btn small danger" data-act="del">✕</button>' : ''}</div>`).join('')
+    + ((z.drawn || []).some(d => d.target < 100) ? `<button class="btn small ghost" id="zUndoEdits">Annuler les retouches à la main (${z.drawn.filter(d => d.target < 100).length})</button>` : '');
+  const u = $('zUndoEdits'); if (u) u.onclick = async () => { z.drawn = z.drawn.filter(d => d.target >= 100); await saveZones(); showZones(); renderZones(); renderRx(); };
+  // couches à comparer
+  if (!S.cmp || S.cmp.field !== S.field.id) S.cmp = { field: S.field.id, ids: new Set([z.src].concat(S.yields.map(y => 'y:' + y.id)).filter(Boolean)) };
+  $('zLayers').innerHTML = L.length ? L.map(l => `<label class="chk"><input type="checkbox" data-id="${esc(l.id)}" ${S.cmp.ids.has(l.id) ? 'checked' : ''}> ${esc(l.label)}</label>`).join('') : '';
+  const cols = L.filter(l => S.cmp.ids.has(l.id));
+  const stats = cols.map(l => ({ l, st: C.zoneStats(grid, l.grid, S.g, S.mask), all: C.describe(Array.from(l.grid).filter((v, i) => S.mask[i])) }));
+  $('zTable').innerHTML = cols.length ? `<table><thead><tr><th>Zone</th><th>ha</th>${stats.map(s => `<th>${esc(s.l.label.replace(' (t/ha)', ''))}</th>`).join('')}</tr></thead><tbody>`
+    + defs.map(d => `<tr><td><span class="sw" style="display:inline-block;vertical-align:-3px;background:rgb(${d.color})"></span> ${esc(d.name)}</td><td>${fmt(area[d.id] ? area[d.id].areaHa : 0, 2)}</td>${stats.map(s => { const z2 = s.st[d.id]; if (!z2 || !z2.n) return '<td>–</td>'; const dv = (z2.mean / s.all.mean - 1) * 100; return `<td>${fmt(z2.mean, s.l.d)} <small class="${dv >= 0 ? 'pos' : 'neg'}">${dv >= 0 ? '+' : ''}${fmt(dv, 0)} %</small><br><small>CV ${fmt(z2.cv * 100, 0)} %</small></td>`; }).join('')}</tr>`).join('')
+    + `<tr><td><b>Parcelle</b></td><td><b>${fmt(S.field.areaHa, 2)}</b></td>${stats.map(s => `<td><b>${fmt(s.all.mean, s.l.d)}</b></td>`).join('')}</tr></tbody></table><p class="hint">Moyenne de chaque zone, écart à la moyenne de la parcelle et coefficient de variation (CV) dans la zone.</p>`
+    : '<p class="hint">Cochez les couches à comparer.</p>';
+}
+$('zLayers').onchange = e => { const id = e.target.dataset.id; if (!id) return; e.target.checked ? S.cmp.ids.add(id) : S.cmp.ids.delete(id); renderZones(); };
+$('zoneList').oninput = async e => {
+  if (e.target.dataset.act !== 'name') return;
+  const d = S.zones.defs.find(x => x.id === +e.target.closest('.item').dataset.id); if (!d) return;
+  d.name = e.target.value; clearTimeout(renderZones.t); renderZones.t = setTimeout(async () => { await saveZones(); setLegendFromZones(); renderRx(); }, 500);
+};
+function setLegendFromZones() { if (S.shown && S.shown.kind === 'zones') showZones(); }
+$('zoneList').onclick = async e => {
+  if (e.target.dataset.act !== 'del') return;
+  const id = +e.target.closest('.item').dataset.id;
+  S.zones.defs = S.zones.defs.filter(d => d.id !== id); S.zones.drawn = S.zones.drawn.filter(d => d.target !== id);
+  await saveZones(); showZones(); renderZones(); renderRx();
+};
+// Dessin
+$('btnDraw').onclick = () => {
+  if (!S.field) return;
+  S.drawing = { pts: [] };
+  const defs = S.zones ? S.zones.defs.filter(d => d.id < 100) : [];
+  $('drawTarget').innerHTML = '<option value="new">Nouvelle zone de comparaison</option>' + defs.map(d => `<option value="${d.id}">Rattacher à ${esc(d.name)}</option>`).join('');
+  $('drawbar').classList.add('on'); map.getCanvas().style.cursor = 'crosshair';
+  if (window.innerWidth < 760) $('map').scrollIntoView({ behavior: 'smooth' });
+  renderDraw();
+};
+function renderDraw() {
+  const p = S.drawing ? S.drawing.pts : [];
+  const feats = p.map(c => ({ type: 'Feature', geometry: { type: 'Point', coordinates: c } }));
+  if (p.length >= 3) feats.unshift({ type: 'Feature', geometry: { type: 'Polygon', coordinates: [p.concat([p[0]])] } });
+  else if (p.length === 2) feats.unshift({ type: 'Feature', geometry: { type: 'LineString', coordinates: p } });
+  map.getSource('draw').setData({ type: 'FeatureCollection', features: feats });
+  $('drawTxt').textContent = p.length < 3 ? `Touchez la carte pour placer les points (${p.length}/3 minimum)` : `${p.length} points`;
+  $('drawOk').disabled = p.length < 3;
+}
+function endDraw() { S.drawing = null; $('drawbar').classList.remove('on'); map.getCanvas().style.cursor = ''; renderDraw(); }
+$('drawUndo').onclick = () => { if (S.drawing) { S.drawing.pts.pop(); renderDraw(); } };
+$('drawCancel').onclick = endDraw;
+$('drawOk').onclick = async () => {
+  const p = S.drawing.pts; if (p.length < 3) return;
+  const rings = [C.closeRing(p.slice())];
+  if (!S.zones) S.zones = { fieldId: S.field.id, base: new Int16Array(S.g.nx * S.g.ny), defs: [], drawn: [] };
+  const t = $('drawTarget').value;
+  let target;
+  if (t === 'new') {
+    target = Math.max(99, ...S.zones.defs.map(d => d.id)) + 1;
+    const nDrawn = S.zones.defs.filter(d => d.id >= 100).length;
+    S.zones.defs.push({ id: target, name: `Zone dessinée ${nDrawn + 1}`, color: C.DRAWN[nDrawn % C.DRAWN.length] });
+  } else target = +t;
+  S.zones.drawn.push({ target, rings });
+  endDraw(); await saveZones(); showZones(); renderZones(); renderRx(); openTab('zones');
+};
+
+// ---------- Modulation ----------
+const RXU = { N: 'kg N/ha', SG: 'grains/ha', SK: 'kg/ha' };
+const rxUnit = () => $('rxType').value === 'X' ? ($('rxUnit').value || 'u/ha') : RXU[$('rxType').value];
+function rxState() {
+  if (!S.rx || S.rx.fieldId !== S.field.id) S.rx = { fieldId: S.field.id, type: 'N', name: '', unit: 'L/ha', doses: {}, def: 150, min: 0, max: 250 };
+  return S.rx;
+}
+function renderRx() {
+  const ok = S.field && S.zones && zoneDefs(S.zones).length;
+  $('mNoZones').hidden = !!ok; $('mBody').hidden = !ok;
+  if (!ok) return;
+  const r = rxState();
+  $('rxType').value = r.type; $('rxName').value = r.name; $('rxUnit').value = r.unit; $('rxUnitRow').hidden = r.type !== 'X';
+  $('rxDefault').value = r.def; $('rxMin').value = r.min; $('rxMax').value = r.max;
+  const defs = zoneDefs(S.zones).filter(d => d.id !== 0), area = C.zoneStats(composeZones(S.zones), null, S.g, S.mask);
+  $('rxTable').innerHTML = `<table><thead><tr><th>Zone</th><th>ha</th><th>Dose (${esc(rxUnit())})</th></tr></thead><tbody>${defs.map(d => `<tr><td><span class="sw" style="display:inline-block;vertical-align:-3px;background:rgb(${d.color})"></span> ${esc(d.name)}</td><td>${fmt(area[d.id] ? area[d.id].areaHa : 0, 2)}</td><td><input type="number" data-zone="${d.id}" value="${esc(r.doses[d.id] ?? r.def)}" style="width:110px;min-height:36px;text-align:right"></td></tr>`).join('')}</tbody></table>`;
+  rxSummary();
+}
+function rxCodes() {
+  const r = rxState(), grid = composeZones(S.zones), rate = new Float32Array(grid.length).fill(NaN);
+  let clamped = 0;
+  for (let k = 0; k < grid.length; k++) {
+    if (!S.mask[k]) continue;
+    let v = grid[k] === 0 ? +r.def : +(r.doses[grid[k]] ?? r.def);
+    if (v < r.min) { v = +r.min; clamped++; } if (v > r.max) { v = +r.max; clamped++; }
+    rate[k] = v;
+  }
+  return { grid, rate, clamped };
+}
+function rxSummary() {
+  const { rate, clamped } = rxCodes(), d = C.describe(rate), ha = S.g.cell * S.g.cell / 10000;
+  const total = Array.from(rate).reduce((a, v) => a + (Number.isFinite(v) ? v * ha : 0), 0);
+  const u = rxUnit(), tu = u.replace('/ha', '');
+  $('rxKpi').innerHTML = `<div><b>${fmt(d.mean, 0)}</b><span>dose moyenne (${esc(u)})</span></div><div><b>${fmt(d.min, 0)}–${fmt(d.max, 0)}</b><span>plage</span></div><div><b>${total >= 1e5 ? fmt(total / 1000, 1) + ' k' : fmt(total, 0)}</b><span>total ${esc(tu)}${clamped ? ` · ${clamped} cellules bornées` : ''}</span></div>`;
+  const lo = d.min, hi = d.max === d.min ? d.min + 1 : d.max, fn = v => C.relColor((v - lo) / (hi - lo));
+  if (document.querySelector('#tab-modulation.on')) { S.shown = { kind: 'rx' }; showGrid(rate, fn, { title: `Modulation (${u})`, fn, min: lo, max: hi, d: 0 }); }
+}
+async function saveRx() { await DB.put('rx', rxState()); }
+$('mBody').oninput = e => {
+  const r = rxState(), t = e.target;
+  if (t.dataset.zone) r.doses[t.dataset.zone] = +t.value;
+  else if (t.id === 'rxType') { r.type = t.value; $('rxUnitRow').hidden = r.type !== 'X'; renderRx(); }
+  else if (t.id === 'rxName') r.name = t.value;
+  else if (t.id === 'rxUnit') r.unit = t.value;
+  else if (t.id === 'rxDefault') r.def = +t.value;
+  else if (t.id === 'rxMin') r.min = +t.value;
+  else if (t.id === 'rxMax') r.max = +t.value;
+  else return;
+  rxSummary(); clearTimeout(saveRx.t); saveRx.t = setTimeout(saveRx, 400);
+};
+$('btnFill').onclick = () => {
+  const r = rxState(), base = +$('rxBase').value, sp = +$('rxSpread').value / 100, up = $('rxDir').value === 'up';
+  const auto = S.zones.defs.filter(d => d.id < 100).sort((a, b) => a.id - b.id);
+  auto.forEach((d, i) => { const t = auto.length > 1 ? i / (auto.length - 1) * 2 - 1 : 0; r.doses[d.id] = Math.round(base * (1 + (up ? t : -t) * sp)); });
+  S.zones.defs.filter(d => d.id >= 100).forEach(d => r.doses[d.id] = base);
+  r.def = base; renderRx(); saveRx();
+};
+function rxFeatures() {
+  const r = rxState(), { grid, rate } = rxCodes();
+  const codes = new Float64Array(rate.length);
+  for (let k = 0; k < rate.length; k++) codes[k] = Number.isFinite(rate[k]) ? Math.round(rate[k] * 100) * 1000 + Math.max(0, grid[k]) : 0;
+  const names = {}; zoneDefs(S.zones).forEach(d => names[d.id] = d.name);
+  return C.gridToRects(codes, S.g, S.mask).map(x => ({ ring: x.ring, props: { RATE: Math.floor(x.code / 1000) / 100, ZONE: names[x.code % 1000] || '', PRODUIT: r.name || '', UNITE: rxUnit() } }));
+}
+const rxFile = () => `modulation_${slug(S.field.name)}_${slug(rxState().name || rxUnit())}`;
+$('btnShp').onclick = async () => {
+  const recs = rxFeatures();
+  const out = C.writeShapefile(recs, [{ name: 'RATE', type: 'N', len: 12, dec: 2 }, { name: 'ZONE', type: 'C', len: 40 }, { name: 'PRODUIT', type: 'C', len: 40 }, { name: 'UNITE', type: 'C', len: 12 }]);
+  const z = new JSZip(), n = rxFile();
+  z.file(n + '.shp', out.shp); z.file(n + '.shx', out.shx); z.file(n + '.dbf', out.dbf); z.file(n + '.prj', out.prj); z.file(n + '.cpg', out.cpg);
+  download(n + '.zip', await z.generateAsync({ type: 'blob' }));
+  flash(`Shapefile exporté : ${recs.length} polygones.`);
+};
+$('btnGeo').onclick = () => {
+  const recs = rxFeatures();
+  download(rxFile() + '.geojson', JSON.stringify({ type: 'FeatureCollection', features: recs.map(x => ({ type: 'Feature', properties: x.props, geometry: { type: 'Polygon', coordinates: [x.ring] } })) }), 'application/geo+json');
+};
+
+
+// ---------- Lien avec le Carnet de Champs ----------
+// Le Carnet et Carto Plaine sont servis depuis le même site (GitHub Pages) :
+// on réutilise la connexion GitHub déjà faite dans le Carnet (même navigateur).
+const GH_KEY = 'carnet-de-champs-gh-config';
+const CARNET = { data: null, when: null };
+function carnetCfg() { try { const c = JSON.parse(localStorage.getItem(GH_KEY) || 'null'); return c && c.token && c.repo && c.path ? c : null; } catch (e) { return null; } }
+async function carnetFetch() {
+  const c = carnetCfg(); if (!c) throw new Error('Carnet non connecté à GitHub sur cet appareil');
+  const r = await fetch(`https://api.github.com/repos/${c.repo}/contents/${c.path}?t=${Date.now()}`, { cache: 'no-store', headers: { Authorization: 'Bearer ' + c.token, Accept: 'application/vnd.github.v3.raw' } });
+  if (!r.ok) throw new Error('lecture GitHub refusée (' + r.status + ')');
+  return JSON.parse((await r.text()).trim() || '{}');
+}
+function unB64(b) { const s = atob(b), u = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; }
+// Grille d'une récolte du Carnet (origine au coin sud-ouest, valeur/10 = t/ha, 255 = vide) → grille de la parcelle
+function carnetGrid(h, g, mask) {
+  const hg = h.grid, V = unB64(hg.v), mlat = 111320, mlon = 111320 * Math.cos(hg.lat0 * Math.PI / 180);
+  const out = new Float32Array(g.nx * g.ny).fill(NaN);
+  for (let j = 0; j < g.ny; j++) for (let i = 0; i < g.nx; i++) {
+    const k = j * g.nx + i; if (!mask[k]) continue;
+    const c = C.cellCenter(g, i, j);
+    const cx = Math.floor((c[0] - hg.lon0) * mlon / hg.step), cy = Math.floor((c[1] - hg.lat0) * mlat / hg.step);
+    if (cx < 0 || cy < 0 || cx >= hg.nx || cy >= hg.ny) continue;
+    const v = V[cy * hg.nx + cx]; if (v !== 255) out[k] = v / 10;
+  }
+  return out;
+}
+async function applyCarnet(data, silent) {
+  CARNET.data = data; CARNET.when = new Date();
+  try { await DB.put('meta', { k: 'carnet', data, when: CARNET.when.toISOString() }); } catch (e) {}
+  const map2 = {};
+  let nf = 0, nh = 0;
+  const fl = Object.values(data.fields || {}).filter(f => !f.archived && f.boundary && f.boundary.length && f.boundary[0].length > 2);
+  for (const [i, f] of fl.entries()) {
+    if (!silent) status(`Parcelles du Carnet… ${i + 1}/${fl.length}`, (i + 1) / fl.length);
+    const rings = f.boundary.filter(r => r.length > 2).map(r => C.closeRing(r.map(p => [p[1], p[0]])));
+    map2[f.id] = await saveField(f.name, rings, 'Carnet de Champs', null, { carnetId: f.id, client: f.client || '' }); nf++;
+  }
+  for (const h of data.harvests || []) {
+    const fid = map2[h.fieldId]; if (!fid || !h.grid || !h.grid.v) continue;
+    const fl2 = await DB.get('fields', fid), mask = C.gridMask(fl2.g, fl2.rings), grid = carnetGrid(h, fl2.g, mask);
+    const d = C.describe(grid);
+    await DB.put('yields', { id: 'carnet|' + h.id, fieldId: fid, carnet: true, name: 'YieldFlo', date: h.date, year: String(h.date || '').slice(0, 4), crop: h.crop || '', unit: 't/ha', tonnes: h.tonnes, ha: h.ha, moist: h.moist, nRaw: h.nPts || 0, nKept: h.nClean || 0, reasons: {}, pts: new Float64Array(0), grid, mean: Number.isFinite(h.tha) && h.tha > 0 ? h.tha : d.mean, created: Date.now() });
+    nh++;
+  }
+  // récoltes retirées du Carnet
+  for (const y of await DB.all('yields')) if (y.carnet && !(data.harvests || []).some(h => 'carnet|' + h.id === y.id)) await DB.del('yields', y.id);
+  status('');
+  await loadFields();
+  if (S.field) await selectField(S.field.id, true);
+  renderCarnet();
+  return { nf, nh };
+}
+async function syncCarnet(silent) {
+  try {
+    if (!silent) status('Lecture du Carnet de Champs…');
+    const r = await applyCarnet(await carnetFetch(), silent);
+    if (!silent) flash(`Carnet synchronisé : ${r.nf} parcelle(s), ${r.nh} récolte(s).`);
+  } catch (err) { status(''); CARNET.err = err.message; renderCarnet(); if (!silent) flash('Carnet : ' + err.message, 8000); }
+}
+function renderCarnet() {
+  const c = carnetCfg();
+  $('carnetState').innerHTML = c
+    ? `Connecté au Carnet (${esc(c.repo)}).${CARNET.when ? ` Dernière lecture ${CARNET.when.toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })}.` : ''}${CARNET.err ? ` <span class="neg">${esc(CARNET.err)}</span>` : ''}`
+    : `Le Carnet n'est pas connecté à GitHub dans ce navigateur. Ouvrez <a href="../">le Carnet de Champs</a> sur cet appareil et connectez GitHub, ou importez le fichier carnet-donnees.json.`;
+  $('btnCarnet').disabled = !c;
+}
+$('btnCarnet').onclick = () => syncCarnet(false);
+$('inCarnet').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  try { status('Lecture du Carnet…'); const r = await applyCarnet(JSON.parse(await f.text()), false); flash(`Carnet importé : ${r.nf} parcelle(s), ${r.nh} récolte(s).`); }
+  catch (err) { status(''); flash('Fichier du Carnet illisible : ' + err.message, 8000); }
+};
+// Liens depuis le Carnet : #f=<id du champ>&h=<id de la récolte>
+async function handleHash() {
+  const p = new URLSearchParams(location.hash.slice(1)); const fid = p.get('f'); if (!fid) return;
+  const f = S.fields.find(x => x.carnetId === fid || x.id === fid); if (!f) return;
+  await selectField(f.id);
+  const hid = p.get('h');
+  if (hid) { const y = S.yields.find(x => x.id === 'carnet|' + hid); if (y) { openTab('rendement'); showYield(y); } }
+}
+window.addEventListener('hashchange', handleHash);
+
+// ---------- Démarrage ----------
+(async () => {
+  initSatControls();
+  try { await DB.open(); } catch (e) { flash('Stockage local indisponible dans ce navigateur.', 10000); return; }
+  try { const m = await DB.get('meta', 'carnet'); if (m) { CARNET.data = m.data; CARNET.when = new Date(m.when); } } catch (e) {}
+  await loadFields();
+  refreshAll(); renderCarnet();
+  if (carnetCfg()) await syncCarnet(true);
+  await handleHash();
+})();
+window.CartoPlaine = { S, DB, selectField, showZones, map };
+}

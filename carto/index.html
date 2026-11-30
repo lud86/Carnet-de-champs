@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Carto Plaine</title>
+<link rel="stylesheet" href="lib/maplibre-gl.css">
+<style>
+/* VOICE: outil de travail, sobre, lisible en plein champ
+   IDEA: une carte de parcelle avec son carnet de couches à côté
+   PICTURE: la carte elle-même, plein écran
+   COLOUR and TYPE: vert culture profond, ocre blé en accent, police système
+   LAYOUT: panneau latéral (tablette) ou tiroir bas (téléphone) */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#121814);--panel:light-dark(#f6f7f3,#18211b);--ink:light-dark(#16201a,#e7ece6);--mute:light-dark(#5d6a60,#9aa79d);--line:light-dark(#dfe4dc,#2b362e);--green:light-dark(#1f5f3a,#6cc08b);--wheat:#e0a526;--danger:light-dark(#b3261e,#ff8a80)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;display:grid;grid-template-rows:auto 1fr;overflow:hidden}
+header{display:flex;gap:10px;align-items:center;padding:8px 12px;border-bottom:1px solid var(--line);background:var(--bg);flex-wrap:wrap}
+header h1{font-size:18px;margin:0;color:var(--green);letter-spacing:-.01em;white-space:nowrap}
+header select{flex:1 1 200px;max-width:420px}
+.wrap{display:grid;grid-template-columns:400px minmax(0,1fr);grid-template-rows:minmax(0,1fr);min-height:0}
+#panel{background:var(--panel);border-right:1px solid var(--line);overflow:auto;min-height:0}
+#mapbox{position:relative;min-height:0}
+#map{position:absolute;inset:0}
+nav.tabs{display:flex;position:sticky;top:0;background:var(--panel);border-bottom:1px solid var(--line);z-index:2;overflow-x:auto}
+nav.tabs button{flex:1 0 auto;border:0;background:none;padding:12px 7px;font:600 14px system-ui;color:var(--mute);border-bottom:3px solid transparent;min-height:44px;cursor:pointer}
+nav.tabs button.on{color:var(--green);border-bottom-color:var(--green)}
+section.tab{display:none;padding:14px}section.tab.on{display:block}
+h2{font-size:16px;margin:16px 0 8px}h2:first-child{margin-top:0}
+p.hint{color:var(--mute);font-size:13px;margin:6px 0 10px}
+label{display:block;font-size:13px;color:var(--mute);margin:8px 0 3px}
+input,select,button{font:inherit;font-size:16px}
+input[type=text],input[type=number],select{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);min-height:40px}
+.row{display:flex;gap:8px;align-items:end;flex-wrap:wrap}.row>*{flex:1 1 90px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:9px 14px;border-radius:8px;border:1px solid var(--green);background:var(--green);color:light-dark(#fff,#0f1a13);font-weight:600;min-height:42px;cursor:pointer}
+.btn.ghost{background:transparent;color:var(--green)}
+.btn.small{padding:5px 10px;min-height:34px;font-size:14px}
+.btn.danger{border-color:var(--danger);color:var(--danger);background:transparent}
+.btn:disabled{opacity:.45;cursor:default}
+.btn:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--wheat);outline-offset:1px}
+.file{position:relative;overflow:hidden}.file input{position:absolute;inset:0;opacity:0;cursor:pointer}
+.list{display:flex;flex-direction:column;gap:6px;margin:8px 0}
+.item{display:flex;gap:8px;align-items:center;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg)}
+.item .grow{flex:1}.item small{color:var(--mute);display:block}
+.item.on{border-color:var(--green);box-shadow:inset 3px 0 0 var(--green)}
+.sw{width:16px;height:16px;border-radius:4px;flex:none;border:1px solid rgba(0,0,0,.2)}
+.status{padding:8px 14px;font-size:13px;background:light-dark(#fff7e0,#2a2412);border-bottom:1px solid var(--line);display:none}
+.status.on{display:block}.bar{height:4px;background:var(--line);border-radius:2px;margin-top:6px;overflow:hidden}.bar i{display:block;height:100%;background:var(--wheat);width:0}
+table{border-collapse:collapse;width:100%;font-size:13px}th,td{padding:6px 6px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}th:first-child,td:first-child{text-align:left;white-space:normal}
+th{font-weight:600;color:var(--mute)}
+.scroll{overflow-x:auto}
+.pos{color:var(--green)}.neg{color:var(--danger)}
+.chart{position:relative;height:190px;border:1px solid var(--line);border-radius:8px;background:var(--bg);margin:8px 0}
+.chart svg{position:absolute;inset:0;width:100%;height:100%}
+.empty{padding:14px;border:1px dashed var(--line);border-radius:8px;color:var(--mute);font-size:14px}
+.kpi{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:10px 0}
+.kpi div{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px}.kpi b{display:block;font-size:18px}.kpi span{font-size:12px;color:var(--mute)}
+#legend{position:absolute;left:10px;bottom:28px;background:color-mix(in srgb,var(--bg) 92%,transparent);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:12px;max-width:240px;display:none;z-index:2}
+#legend.on{display:block}#legend .ramp{height:10px;border-radius:3px;margin:5px 0 2px;width:200px;max-width:100%}
+#legend .ends{display:flex;justify-content:space-between}
+#legend .cls{display:flex;align-items:center;gap:6px;margin-top:3px}
+#drawbar{position:absolute;bottom:10px;left:50%;transform:translateX(-50%);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px;display:none;gap:8px;align-items:center;z-index:3;box-shadow:0 4px 18px rgba(0,0,0,.18);flex-wrap:wrap;max-width:calc(100% - 20px)}
+#drawbar.on{display:flex}#drawbar.on~#legend,body:has(#drawbar.on) #legend{display:none}
+@media(max-width:600px){#drawTxt{display:none}#drawbar{gap:6px;padding:6px}#drawbar .btn.small{padding:4px 8px;font-size:13px}}
+#basemap{position:absolute;top:10px;right:10px;z-index:2;display:flex;background:var(--bg);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+#basemap button{border:0;background:none;padding:6px 10px;font-size:13px;color:var(--mute);cursor:pointer;min-height:34px}#basemap button.on{background:var(--green);color:light-dark(#fff,#0f1a13)}
+.chk{display:flex;align-items:center;gap:8px;margin:6px 0;color:var(--ink);font-size:14px}.chk input{width:20px;height:20px}
+@media(max-width:760px){
+ .wrap{grid-template-columns:1fr;grid-template-rows:minmax(0,1fr) minmax(0,52vh)}
+ #mapbox{order:1}#panel{order:2;border-right:0;border-top:1px solid var(--line)}
+ header h1{font-size:16px}
+ nav.tabs button{padding:10px 6px;font-size:13px}
+}
+@media(prefers-reduced-motion:no-preference){.bar i{transition:width .3s}}
+</style>
+</head>
+<body>
+<header>
+  <a href="../" id="backCarnet" class="btn small ghost" style="text-decoration:none">← Carnet</a>
+  <h1>Carto Plaine</h1>
+  <select id="fieldSel" aria-label="Parcelle"><option value="">Aucune parcelle</option></select>
+</header>
+<div class="wrap">
+  <aside id="panel">
+    <nav class="tabs" role="tablist">
+      <button data-tab="parcelles" class="on">Parcelles</button>
+      <button data-tab="satellite">Satellite</button>
+      <button data-tab="rendement">Rendement</button>
+      <button data-tab="zones">Zones</button>
+      <button data-tab="modulation">Modulation</button>
+    </nav>
+    <div class="status" id="status"><span id="statusTxt"></span><div class="bar"><i id="statusBar"></i></div></div>
+
+    <section class="tab on" id="tab-parcelles">
+      <h2>Carnet de Champs</h2>
+      <p class="hint" id="carnetState"></p>
+      <div class="row">
+        <button class="btn" id="btnCarnet">Synchroniser avec le Carnet</button>
+        <span class="btn ghost file">carnet-donnees.json<input type="file" id="inCarnet" accept=".json"></span>
+      </div>
+      <p class="hint">Les champs, les interventions et les récoltes YieldFlo du Carnet sont repris ici à chaque ouverture.</p>
+      <div id="fieldInfo"></div>
+      <h2>Importer les parcelles</h2>
+      <p class="hint">Choisissez le dossier <b>Fields</b> d'AgOpenGPS (tous les champs d'un coup) ou un seul dossier de champ. Les contours viennent de Boundary.txt, sinon de Field.kml. Vous pouvez aussi importer un .zip de ce dossier, un shapefile zippé, un KML ou un GeoJSON.</p>
+      <div class="row">
+        <span class="btn file">Dossier AgOpenGPS<input type="file" id="inDir" webkitdirectory directory multiple></span>
+        <span class="btn ghost file">Fichier (.zip, .kml, .geojson)<input type="file" id="inFile" accept=".zip,.kml,.geojson,.json"></span>
+      </div>
+      <label class="chk"><input type="checkbox" id="optCov"> Importer aussi la couverture des sections (Sections.txt)</label>
+      <h2>Toutes les parcelles</h2>
+      <input type="text" id="fieldSearch" placeholder="Rechercher une parcelle">
+      <div class="list" id="fieldList"></div>
+      <h2>Sauvegarde</h2>
+      <p class="hint">Les données restent dans ce navigateur. Exportez une sauvegarde pour les transférer sur un autre appareil ou, plus tard, sur le serveur.</p>
+      <div class="row">
+        <button class="btn ghost" id="btnBackup">Exporter la sauvegarde</button>
+        <span class="btn ghost file">Restaurer<input type="file" id="inRestore" accept=".json"></span>
+      </div>
+    </section>
+
+    <section class="tab" id="tab-satellite">
+      <div id="satNoField" class="empty">Sélectionnez d'abord une parcelle.</div>
+      <div id="satBody" hidden>
+        <h2>NDVI de la parcelle</h2>
+        <div class="row">
+          <div><label for="satYear">Année</label><select id="satYear"></select></div>
+          <div><label for="satCloud">Nuages max (scène)</label><select id="satCloud"><option value="30">30 %</option><option value="60" selected>60 %</option><option value="90">90 %</option></select></div>
+        </div>
+        <label class="chk"><input type="checkbox" id="srcS2" checked> Sentinel-2 (10 m, tous les ~5 jours, depuis 2017)</label>
+        <label class="chk"><input type="checkbox" id="srcL" checked> Landsat 8 et 9 (30 m, depuis 2013)</label>
+        <button class="btn" id="btnSat">Récupérer les images</button>
+        <p class="hint">Seule la zone de la parcelle est téléchargée. Les images déjà récupérées sont gardées et ne sont pas retéléchargées.</p>
+        <div class="chart" id="ndviChart"><svg></svg></div>
+        <p class="hint" id="chartHint">Touchez un point pour afficher l'image. Les cercles vides sont trop nuageux sur la parcelle.</p>
+        <h2>NDVI moyen d'une période</h2>
+        <p class="hint">Moyenne des images claires (au moins 90 % de la parcelle visible) entre deux mois de l'année choisie. Bonne base pour le zonage.</p>
+        <div class="row">
+          <div><label for="mFrom">Du mois</label><select id="mFrom"></select></div>
+          <div><label for="mTo">Au mois</label><select id="mTo"></select></div>
+          <button class="btn ghost" id="btnMean">Calculer</button>
+        </div>
+        <div class="list" id="sceneList"></div>
+      </div>
+    </section>
+
+    <section class="tab" id="tab-rendement">
+      <h2>Importer une carte de rendement</h2>
+      <p class="hint">Shapefile zippé (points ou polygones), CSV YieldFlo ou GeoJSON. Les données sont nettoyées (zéros, arrêts, demi-tours, valeurs aberrantes, écarts aux voisins) puis interpolées sur la grille de 10 m de la parcelle.</p>
+      <span class="btn file">Choisir le fichier<input type="file" id="inYield" accept=".zip,.csv,.txt,.geojson,.json"></span>
+      <div id="yieldForm"></div>
+      <h2>Cartes de la parcelle</h2>
+      <div class="list" id="yieldList"></div>
+    </section>
+
+    <section class="tab" id="tab-zones">
+      <div id="zNoField" class="empty">Sélectionnez d'abord une parcelle.</div>
+      <div id="zBody" hidden>
+        <h2>Zonage automatique</h2>
+        <div class="row">
+          <div style="flex:3 1 200px"><label for="zSrc">À partir de</label><select id="zSrc"></select></div>
+          <div><label for="zK">Classes</label><select id="zK"><option>3</option><option>4</option><option>5</option></select></div>
+        </div>
+        <label class="chk"><input type="checkbox" id="zSmooth" checked> Lisser les zones (supprime les petits îlots)</label>
+        <button class="btn" id="btnZones">Créer les zones</button>
+        <h2>Dessiner à la main</h2>
+        <p class="hint">Dessinez une zone de comparaison, ou rattachez une partie de la parcelle à une zone existante pour corriger le zonage.</p>
+        <button class="btn ghost" id="btnDraw">Dessiner une zone</button>
+        <div class="list" id="zoneList"></div>
+        <h2>Comparer les zones</h2>
+        <div id="zLayers"></div>
+        <div class="scroll" id="zTable"></div>
+      </div>
+    </section>
+
+    <section class="tab" id="tab-modulation">
+      <div id="mNoZones" class="empty">Créez ou dessinez d'abord des zones dans l'onglet Zones.</div>
+      <div id="mBody" hidden>
+        <h2>Produit</h2>
+        <div class="row">
+          <div><label for="rxType">Type</label><select id="rxType">
+            <option value="N">Azote (kg N/ha)</option><option value="SG">Semence (grains/ha)</option><option value="SK">Semence (kg/ha)</option><option value="X">Autre</option></select></div>
+          <div><label for="rxName">Nom du produit</label><input type="text" id="rxName" placeholder="Solution azotée 39"></div>
+        </div>
+        <div class="row" id="rxUnitRow" hidden><div><label for="rxUnit">Unité</label><input type="text" id="rxUnit" value="L/ha"></div></div>
+        <h2>Remplissage rapide</h2>
+        <div class="row">
+          <div><label for="rxBase">Dose de base</label><input type="number" id="rxBase" value="150"></div>
+          <div><label for="rxSpread">Écart ± %</label><input type="number" id="rxSpread" value="15"></div>
+        </div>
+        <div class="row">
+          <div style="flex:2 1 180px"><label for="rxDir">Stratégie</label><select id="rxDir"><option value="up">Plus de dose sur les zones fortes</option><option value="down">Plus de dose sur les zones faibles</option></select></div>
+          <button class="btn ghost" id="btnFill">Remplir</button>
+        </div>
+        <h2>Doses par zone</h2>
+        <div id="rxTable"></div>
+        <div class="row">
+          <div><label for="rxDefault">Dose hors zone</label><input type="number" id="rxDefault" value="150"></div>
+          <div><label for="rxMin">Dose mini</label><input type="number" id="rxMin" value="0"></div>
+          <div><label for="rxMax">Dose maxi</label><input type="number" id="rxMax" value="250"></div>
+        </div>
+        <div class="kpi" id="rxKpi"></div>
+        <div class="row">
+          <button class="btn" id="btnShp">Exporter le shapefile</button>
+          <button class="btn ghost" id="btnGeo">Exporter en GeoJSON</button>
+        </div>
+        <p class="hint">Shapefile en WGS84, un polygone par bloc de 10 m, colonne <b>RATE</b> pour la dose. Pour RateController/AgOpenGPS et la plupart des consoles. ISO-XML (AmaTron, IntelliView) prévu dans une prochaine version.</p>
+      </div>
+    </section>
+  </aside>
+  <div id="mapbox">
+    <div id="map"></div>
+    <div id="basemap"><button data-b="ortho" class="on">Photo</button><button data-b="osm">Plan</button></div>
+    <div id="legend"></div>
+    <div id="drawbar"><span id="drawTxt">Touchez la carte pour placer les points</span>
+      <select id="drawTarget" style="width:auto;min-height:34px;font-size:14px"></select>
+      <button class="btn small" id="drawOk">Terminer</button><button class="btn small ghost" id="drawUndo">Annuler le point</button><button class="btn small danger" id="drawCancel">Abandonner</button></div>
+  </div>
+</div>
+<script src="lib/maplibre-gl.js"></script>
+<script src="lib/geotiff.js"></script>
+<script src="lib/proj4.js"></script>
+<script src="lib/shp.min.js"></script>
+<script src="lib/jszip.min.js"></script>
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -268,7 +268,7 @@
         <span id="odLabel">GitHub non connecté</span>
         <button class="btn ghost small" id="btnGoToGithub">Connexion GitHub</button>
       </div>
-      <span style="font-size:10px;color:#8a9280;">v2026-11-17-1</span>
+      <span style="font-size:10px;color:#8a9280;">v2026-11-30-1</span>
     </div>
   </header>
 
@@ -284,6 +284,7 @@
       <button class="tab-btn" data-view="types">Types d'intervention</button>
       <button class="tab-btn" data-view="temps">Temps passé</button>
       <button class="tab-btn" data-view="recoltes">Récoltes <span class="count" id="countHarv"></span></button>
+      <a class="tab-btn" href="carto/" style="text-decoration:none" title="Satellite, rendement, zones et modulation">Carto Plaine ↗</a>
       <button class="tab-btn" data-view="donnees">Données &amp; export</button>
     </nav>
 
@@ -1541,6 +1542,7 @@ function renderFields(){
           <div class="fmeta">${f.areaHa ? f.areaHa.toFixed(2).replace('.',',')+' ha' : ''}${(f.workedHa!=null) ? ' <span title="Surface réellement travaillée (AgOpenGPS, net du recroisement)">· '+f.workedHa.toFixed(2).replace('.',',')+' ha travaillés</span>' : ''}${(f.areaHa||f.workedHa!=null) ? ' · ' : ''}${hasB ? 'bordure tracée' : 'pas de bordure tracée'}</div>
         </div>
         <input class="client-input" data-field="${f.id}" placeholder="Client" value="${escapeHtml(f.client||'')}">
+        ${hasB && !f.archived ? `<a class="btn small" href="carto/#f=${encodeURIComponent(f.id)}" style="text-decoration:none" title="Ouvrir ce champ dans Carto Plaine (NDVI, rendement, zones, modulation)">Carte</a>` : ''}
         ${f.archived ? '' : `<button class="btn small" data-add-interv="${f.id}" title="Ajouter une intervention pour ce champ">+ Intervention</button>`}
       </div>`;
     }).join('');
@@ -2007,7 +2009,7 @@ function exportCsv(rows, filename){
 /* ============================================================
    NAVIGATION ONGLETS
    ============================================================ */
-document.querySelectorAll('.tab-btn').forEach(btn=>{
+document.querySelectorAll('.tab-btn[data-view]').forEach(btn=>{
   btn.addEventListener('click', ()=>{
     document.querySelectorAll('.tab-btn').forEach(b=>b.classList.remove('active'));
     document.querySelectorAll('.view').forEach(v=>v.classList.remove('active'));
@@ -3353,6 +3355,7 @@ function renderHarvests(){
         + '<td style="text-align:right">' + (h.moist != null ? yfFmt(h.moist, 1) + ' %' : '—') + '</td>'
         + '<td class="row-actions" style="white-space:nowrap">'
         + '<button class="btn small" data-yf-map="' + h.id + '">Carte</button>'
+        + '<a class="btn small" style="text-decoration:none" href="carto/#f=' + encodeURIComponent(h.fieldId) + '&h=' + encodeURIComponent(h.id) + '" title="Comparer avec le NDVI et les zones dans Carto Plaine">Analyse</a>'
         + '<button class="btn small" data-yf-int="' + h.id + '" title="Préremplir une intervention Récolte">→ Intervention</button>'
         + '<button class="btn small danger" data-yf-del="' + h.id + '" title="Retirer cette récolte">✕</button>'
         + '</td></tr>';

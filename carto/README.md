@@ -1,0 +1,27 @@
+# Carto Plaine — version 1
+
+Plateforme de cartographie des parcelles : contours AgOpenGPS, NDVI Sentinel-2 et Landsat, cartes de rendement, zonage et cartes de modulation.
+
+## Mise en ligne
+
+Carto Plaine est servi dans le dossier `carto/` du dépôt du Carnet de Champs : https://lud86.github.io/Carnet-de-champs/carto/
+
+Comme les deux applis sont sur le même site, Carto Plaine réutilise la connexion GitHub du Carnet (même navigateur) : à chaque ouverture, il relit les champs, les interventions et les récoltes YieldFlo du Carnet. Le Carnet ouvre Carto Plaine sur un champ (`carto/#f=<id>`) ou sur une récolte (`carto/#f=<id>&h=<id>`).
+
+Les bibliothèques sont incluses dans `lib/`, l'appli ne dépend d'aucun CDN.
+
+## Fonctionnement
+
+- **Parcelles** : import du dossier `Fields` d'AgOpenGPS (Field.txt + Boundary.txt, sinon Field.kml), option couverture (Sections.txt). Aussi KML, GeoJSON, shapefile zippé.
+- **Satellite** : Sentinel-2 L2A via Earth Search (AWS), Landsat 8/9 Collection 2 L2 via Microsoft Planetary Computer. Seule la fenêtre de la parcelle est lue dans les COG. Nuages masqués avec SCL (S2) et QA_PIXEL (Landsat). NDVI ramené sur une grille de 10 m propre à chaque parcelle.
+- **Rendement** : shapefile zippé, CSV YieldFlo, GeoJSON. Nettoyage : zéros, vitesse < 2 km/h, demi-tours (> 30° entre deux points), valeurs hors 2 × écart interquartile, écart > 40 % à la médiane des voisins dans 15 m. Interpolation inverse distance sur la grille de 10 m.
+- **Zones** : k-moyennes en 3 à 5 classes sur n'importe quelle couche, lissage par filtre majoritaire, zones dessinées à la main (zone de comparaison ou rattachement à une classe). Tableau de comparaison toutes couches.
+- **Modulation** : dose par zone, bornes mini/maxi, export shapefile WGS84 (colonne `RATE`) et GeoJSON.
+
+## Stockage
+
+Tout est dans le navigateur (IndexedDB). Le bouton « Exporter la sauvegarde » produit un JSON qui servira aussi à charger le futur serveur.
+
+## Prévu ensuite
+
+Serveur (PostGIS + stockage des images), mise à jour automatique des images, Sentinel-1 et fusion S2/Landsat, import ISO-XML, export ISO-XML pour AmaTron / IntelliView, synchronisation avec le Carnet de Champs.
