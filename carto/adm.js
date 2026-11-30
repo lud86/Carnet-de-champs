@@ -77,7 +77,7 @@ onmessage = async e => {
       if (zf) Object.assign(out, readOp(await zf.async('uint8array')));
       else out.n = 0;
       done++;
-      const tr = out.n ? [out.lon.buffer, out.lat.buffer, out.wet.buffer, out.moist.buffer, out.speed.buffer, out.heading.buffer] : [];
+      const tr = out.n ? [out.lon.buffer, out.lat.buffer, out.wet.buffer, out.moist.buffer, out.speed.buffer, out.heading.buffer, out.alt.buffer, out.width.buffer].concat(out.fuel ? [out.fuel.buffer] : []) : [];
       postMessage(out, tr);
       postMessage({ type: 'progress', done, total: ops.length });
     }
@@ -104,8 +104,8 @@ function keyOf(a, b) { let r = a; while (r < b) { r = next(r); if (F === 2 && T 
 function readOp(u8) {
   setBuf(u8);
   const cap = Math.max(16, Math.ceil(u8.length / 600));
-  let lon = new Float64Array(cap), lat = new Float64Array(cap), wet = new Float32Array(cap), moist = new Float32Array(cap), speed = new Float32Array(cap), heading = new Float32Array(cap);
-  let n = 0, t0 = Infinity, t1 = -Infinity, massKg = 0, areaM2 = 0, mSum = 0, mW = 0, off = 0;
+  let lon = new Float64Array(cap), lat = new Float64Array(cap), wet = new Float32Array(cap), moist = new Float32Array(cap), speed = new Float32Array(cap), heading = new Float32Array(cap), alt = new Float32Array(cap), width = new Float32Array(cap), fuel = new Float32Array(cap);
+  let n = 0, t0 = Infinity, t1 = -Infinity, massKg = 0, areaM2 = 0, mSum = 0, mW = 0, off = 0, fuelAny = false;
   const codes = new Map(); // empreinte de la représentation → [code, facteur d'unité] ; énumérations : empreinte → enregistrement actif ?
   let p = 0;
   const end = B.length;
@@ -113,13 +113,13 @@ function readOp(u8) {
     p = next(p);
     if (F !== 1 || T !== 2) continue;
     const rEnd = E;
-    let q = S, x = NaN, y = NaN, ts = NaN, mass = NaN, area = NaN, H = NaN, sp = NaN, hd = NaN, rec = true;
+    let q = S, x = NaN, y = NaN, z = NaN, ts = NaN, mass = NaN, area = NaN, H = NaN, sp = NaN, hd = NaN, sw = NaN, fu = NaN, rec = true;
     while (q < rEnd) {
       q = next(q);
       if (T !== 2) continue;
       const a = S, b = E;
       if (F === 1) { // géométrie → 106 → point
-        if (find(a, b, 106)) { let r = S; const re = E; while (r < re) { r = next(r); if (F === 1 && T === 1) x = V; else if (F === 2 && T === 1) y = V; } }
+        if (find(a, b, 106)) { let r = S; const re = E; while (r < re) { r = next(r); if (F === 1 && T === 1) x = V; else if (F === 2 && T === 1) y = V; else if (F === 3 && T === 1) z = V; } }
       } else if (F === 2) { // horodatage protobuf-net : valeur zigzag + échelle
         let r = a, z = 0, sc = 3; while (r < b) { r = next(r); if (F === 1 && T === 0) z = V; else if (F === 2 && T === 0) sc = V; }
         ts = (z % 2 ? -(z + 1) / 2 : z / 2) * (SCALE[sc] || 1);
@@ -142,12 +142,12 @@ function readOp(u8) {
             let code = '', unit = '';
             if (find(ra, rb, 10)) { let t = S; const te = E; while (t < te) { t = next(t); if (F === 3 && T === 2) code = td.decode(B.subarray(S, E)); } }
             if (ua && find(ua, ub, 10)) { let t = S; const te = E; while (t < te) { t = next(t); if (F === 2 && T === 2) unit = td.decode(B.subarray(S, E)); } }
-            const k = code === 'vrYieldWetMass' ? 1 : code === 'vrDeltaArea' ? 2 : code === 'vrHarvestMoisture' ? 3 : code === 'vrVehicleSpeed' ? 4 : code === 'vrHeading' ? 5 : 0;
-            const fac = k === 1 ? (UNIT.mass[unit] ?? 1) : k === 2 ? (UNIT.area[unit] ?? 1) : k === 4 ? (UNIT.speed[unit] ?? 1) : 1;
+            const k = code === 'vrYieldWetMass' ? 1 : code === 'vrDeltaArea' ? 2 : code === 'vrHarvestMoisture' ? 3 : code === 'vrVehicleSpeed' ? 4 : code === 'vrHeading' ? 5 : code === 'vrSwathWidth' ? 6 : code === 'vrFuelRatePerHour' ? 7 : 0;
+            const fac = k === 1 ? (UNIT.mass[unit] ?? 1) : k === 2 ? (UNIT.area[unit] ?? 1) : k === 4 ? (UNIT.speed[unit] ?? 1) : k === 6 ? ({ m: 1, ft: 0.3048, cm: 0.01, mm: 0.001 }[unit] ?? 1) : k === 7 ? ({ 'l1hr-1': 1, 'gal1hr-1': 3.785411784 }[unit] ?? 1) : 1;
             info = [k, fac]; codes.set(h, info);
           }
           const v = val * info[1];
-          switch (info[0]) { case 1: mass = v; break; case 2: area = v; break; case 3: H = v; break; case 4: sp = v; break; case 5: hd = v; break; }
+          switch (info[0]) { case 1: mass = v; break; case 2: area = v; break; case 3: H = v; break; case 4: sp = v; break; case 5: hd = v; break; case 6: sw = v; break; case 7: fu = v; break; }
         } else {
           const h = -(keyOf(ra, rb) * 65536 + hashRange(va, vb) % 65536) - 1;
           let on = codes.get(h);
@@ -164,12 +164,12 @@ function readOp(u8) {
     }
     if (!rec) { off++; continue; }
     if (!(area > 0) || !(mass >= 0) || !Number.isFinite(x) || !Number.isFinite(y)) continue;
-    if (n === lon.length) { const grow = A => { const z = new A.constructor(A.length * 2); z.set(A); return z; }; lon = grow(lon); lat = grow(lat); wet = grow(wet); moist = grow(moist); speed = grow(speed); heading = grow(heading); }
-    lon[n] = x; lat[n] = y; wet[n] = mass / area * 10000; moist[n] = H; speed[n] = sp; heading[n] = hd; n++;
+    if (n === lon.length) { const grow = A => { const z2 = new A.constructor(A.length * 2); z2.set(A); return z2; }; lon = grow(lon); lat = grow(lat); wet = grow(wet); moist = grow(moist); speed = grow(speed); heading = grow(heading); alt = grow(alt); width = grow(width); fuel = grow(fuel); }
+    lon[n] = x; lat[n] = y; wet[n] = mass / area * 10000; moist[n] = H; speed[n] = sp; heading[n] = hd; alt[n] = z; width[n] = sw; fuel[n] = fu; if (fu > 0) fuelAny = true; n++;
     massKg += mass; areaM2 += area; if (Number.isFinite(H)) { mSum += H * mass; mW += mass; }
     if (Number.isFinite(ts) && ts > 946684800) { if (ts < t0) t0 = ts; if (ts > t1) t1 = ts; }
   }
-  return { n, off, lon: lon.slice(0, n), lat: lat.slice(0, n), wet: wet.slice(0, n), moist: moist.slice(0, n), speed: speed.slice(0, n), heading: heading.slice(0, n), t0: Number.isFinite(t0) ? t0 : null, t1: Number.isFinite(t1) ? t1 : null, massKg, areaM2, moistMean: mW ? mSum / mW : NaN };
+  return { n, off, lon: lon.slice(0, n), lat: lat.slice(0, n), wet: wet.slice(0, n), moist: moist.slice(0, n), speed: speed.slice(0, n), heading: heading.slice(0, n), alt: alt.slice(0, n), width: width.slice(0, n), fuel: fuelAny ? fuel.slice(0, n) : null, t0: Number.isFinite(t0) ? t0 : null, t1: Number.isFinite(t1) ? t1 : null, massKg, areaM2, moistMean: mW ? mSum / mW : NaN };
 }
 
 
@@ -215,7 +215,7 @@ async function readCn1(zip, centroids) {
       const dvo = new DataView(uo.buffer, uo.byteOffset, uo.byteLength), pos = new Map();
       for (const [i, len] of cn1Records(uo)) {
         if (len < 25) continue; const t = cn1Time(uo, i); if (t == null) continue; const p = i + 33;
-        pos.set(t, [dvo.getUint16(p + 2, true), dvo.getUint16(p + 4, true), dvo.getInt32(p + 6, true), dvo.getInt32(p + 10, true), dvo.getUint16(p + 23, true)]);
+        pos.set(t, [dvo.getUint16(p + 2, true), dvo.getUint16(p + 4, true), dvo.getInt32(p + 6, true), dvo.getInt32(p + 10, true), dvo.getUint16(p + 23, true), dvo.getInt32(p + 14, true)]);
       }
       // degrés entiers : non stockés dans les points, déduits des parcelles connues (la plus proche)
       if (!base && pos.size) {
@@ -224,7 +224,7 @@ async function readCn1(zip, centroids) {
         for (const c of centroids) { const bl = Math.trunc(c[1]), bo = Math.trunc(c[0]), d = (c[1] - (bl + la)) ** 2 + (c[0] - (bo + lo)) ** 2; if (d < bd) { bd = d; base = [bl, bo]; } }
       }
       const dvh = new DataView(uh.buffer, uh.byteOffset, uh.byteLength);
-      const L = [], A = [], W = [], H = [], SP = [], HD = [];
+      const L = [], A = [], W = [], H = [], SP = [], HD = [], AL = [], WD = [];
       let t0 = Infinity, t1 = -Infinity, massKg = 0, areaM2 = 0, mSum = 0, mW = 0, off = 0;
       for (const [i, len] of cn1Records(uh)) {
         if (len < 7) continue; const t = cn1Time(uh, i); if (t == null) continue; const p = i + 33;
@@ -233,14 +233,14 @@ async function readCn1(zip, centroids) {
         const area = q[0] * q[1] / 1e6; if (!(area > 0)) continue;
         const mass = dvh.getUint16(p + 1, true) * kgu, moist = dvh.getUint16(p + 5, true) / 10;
         L.push(base[0] + q[2] * 1e-8); A.push(base[1] + q[3] * 1e-8);
-        W.push(mass / area * 10000); H.push(moist > 0 && moist < 60 ? moist : NaN); SP.push(q[0] / 1000 * 3.6); HD.push(q[4] / 10);
+        W.push(mass / area * 10000); H.push(moist > 0 && moist < 60 ? moist : NaN); SP.push(q[0] / 1000 * 3.6); HD.push(q[4] / 10); AL.push(q[5] / 1000); WD.push(q[1] / 1000);
         massKg += mass; areaM2 += area; if (moist > 0 && moist < 60) { mSum += moist * mass; mW += mass; }
         if (t < t0) t0 = t; if (t > t1) t1 = t;
       }
-      Object.assign(out, { n: L.length, off, lat: Float64Array.from(L), lon: Float64Array.from(A), wet: Float32Array.from(W), moist: Float32Array.from(H), speed: Float32Array.from(SP), heading: Float32Array.from(HD), t0: Number.isFinite(t0) ? t0 : null, t1: Number.isFinite(t1) ? t1 : null, massKg, areaM2, moistMean: mW ? mSum / mW : NaN });
+      Object.assign(out, { n: L.length, off, lat: Float64Array.from(L), lon: Float64Array.from(A), wet: Float32Array.from(W), moist: Float32Array.from(H), speed: Float32Array.from(SP), heading: Float32Array.from(HD), alt: Float32Array.from(AL), width: Float32Array.from(WD), fuel: null, t0: Number.isFinite(t0) ? t0 : null, t1: Number.isFinite(t1) ? t1 : null, massKg, areaM2, moistMean: mW ? mSum / mW : NaN });
     }
     done++;
-    postMessage(out, out.n ? [out.lon.buffer, out.lat.buffer, out.wet.buffer, out.moist.buffer, out.speed.buffer, out.heading.buffer] : []);
+    postMessage(out, out.n ? [out.lon.buffer, out.lat.buffer, out.wet.buffer, out.moist.buffer, out.speed.buffer, out.heading.buffer, out.alt.buffer, out.width.buffer] : []);
     postMessage({ type: 'progress', done, total: tlo.length });
   }
   postMessage({ type: 'end' });

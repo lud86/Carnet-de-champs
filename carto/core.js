@@ -529,6 +529,8 @@
   }
   const ndviColor = ramp([[0, [140, 81, 10]], [0.2, [216, 179, 101]], [0.4, [246, 232, 160]], [0.55, [166, 217, 106]], [0.7, [102, 189, 99]], [0.85, [26, 152, 80]], [1, [0, 90, 50]]]);
   const relColor = ramp([[0, [215, 48, 39]], [0.25, [252, 141, 89]], [0.5, [254, 224, 139]], [0.75, [145, 207, 96]], [1, [26, 152, 80]]]);
+  const seqColor = ramp([[0, [255, 247, 188]], [0.25, [161, 218, 180]], [0.5, [65, 182, 196]], [0.75, [44, 127, 184]], [1, [37, 52, 148]]]);
+  const terrainColor = ramp([[0, [26, 120, 80]], [0.3, [120, 180, 90]], [0.55, [235, 225, 150]], [0.8, [190, 140, 90]], [1, [130, 80, 55]]]);
   function classColor(c, k) { if (k <= 1) return [26, 152, 80]; return relColor((c - 1) / (k - 1)); }
   const DRAWN = [[43, 108, 176], [142, 68, 173], [211, 84, 0], [22, 160, 133], [192, 57, 43], [44, 62, 80], [241, 196, 15]];
 
@@ -537,7 +539,7 @@
     pointInRing, pointInPolygon, bboxOf, polygonAreaHa, makeGrid, cellCenter, gridMask, cellOf, sampleToGrid,
     finite, quantile, describe, kmeans1d, classify, majorityFilter, fillGaps, burnPolygon, zoneStats,
     guessYieldAttr, guessUnitFactor, parseCsv, cleanYield, idwToGrid, gridToRects, writeShapefile, isClockwise,
-    ndviColor, relColor, classColor, DRAWN, laiS2, linfit, gridAt
+    ndviColor, relColor, seqColor, terrainColor, classColor, DRAWN, laiS2, linfit, gridAt
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = Core; else root.Core = Core;
 })(typeof self !== 'undefined' ? self : this);

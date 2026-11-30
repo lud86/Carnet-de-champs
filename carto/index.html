@@ -65,6 +65,7 @@ th{font-weight:600;color:var(--mute)}
 #samplebar{position:absolute;bottom:10px;left:50%;transform:translateX(-50%);width:max-content;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px;display:none;gap:8px;align-items:center;z-index:3;box-shadow:0 4px 18px rgba(0,0,0,.18);flex-wrap:wrap;max-width:calc(100% - 20px)}#samplebar.on{display:flex}body:has(#samplebar.on) #legend{display:none}#drawbar.on~#legend,body:has(#drawbar.on) #legend{display:none}
 @media(max-width:600px){#drawTxt,#sampleTxt{display:none}#samplebar{gap:6px;padding:6px}#drawbar{gap:6px;padding:6px}#drawbar .btn.small{padding:4px 8px;font-size:13px}}
 #basemap{position:absolute;top:10px;right:10px;z-index:2;display:flex;background:var(--bg);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+#viewopts{position:absolute;top:52px;right:10px;z-index:2;display:flex;gap:6px;align-items:center;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:4px 8px;font-size:13px}#viewopts label{margin:0;color:var(--ink);font-size:13px}#viewopts select{width:auto;min-height:30px;padding:2px 6px;font-size:13px}#viewopts .sm{display:flex;align-items:center;gap:4px}#viewopts input{width:16px;height:16px}
 #basemap button{border:0;background:none;padding:6px 10px;font-size:13px;color:var(--mute);cursor:pointer;min-height:34px}#basemap button.on{background:var(--green);color:light-dark(#fff,#0f1a13)}
 .chk{display:flex;align-items:center;gap:8px;margin:6px 0;color:var(--ink);font-size:14px}.chk input{width:20px;height:20px}
 @media(max-width:760px){
@@ -204,10 +205,11 @@ th{font-weight:600;color:var(--mute)}
 
     <section class="tab" id="tab-rendement">
       <h2>Importer une carte de rendement</h2>
-      <p class="hint">Dossier .cn1 de la console Case IH / New Holland zippé, ou fichier .jddm (export ADAPT) : toutes les parcelles et saisons d'un coup ; shapefile zippé, CSV YieldFlo ou GeoJSON. Les données sont nettoyées (zéros, arrêts, demi-tours, valeurs aberrantes, écarts aux voisins) puis cartographiées : affichage fin à 3 m à partir des points, calculs (zones, comparaisons) sur la grille de 10 m de la parcelle.</p>
+      <p class="hint">Dossier .cn1 de la console Case IH / New Holland zippé, ou fichier .jddm (export ADAPT) : toutes les parcelles et saisons d'un coup ; shapefile zippé, CSV YieldFlo ou GeoJSON. Les données sont nettoyées (zéros, arrêts, demi-tours, valeurs aberrantes, écarts aux voisins) puis cartographiées à partir des points, à la résolution choisie en haut à droite de la carte (1 à 10 m) ; les calculs (zones, comparaisons) restent sur la grille de 10 m. Pour chaque récolte, choisissez la donnée affichée : rendement, humidité, vitesse, relief, largeur de coupe…</p>
       <span class="btn file">Choisir le fichier<input type="file" id="inYield" accept=".jddm,.zip,.csv,.txt,.geojson,.json"></span>
       <div id="yieldForm"></div>
       <h2>Cartes de la parcelle</h2>
+      <div id="yieldVarBox" hidden><label for="yieldVar">Donnée affichée</label><select id="yieldVar"></select></div>
       <div class="list" id="yieldList"></div>
     </section>
 
@@ -269,6 +271,8 @@ th{font-weight:600;color:var(--mute)}
   <div id="mapbox">
     <div id="map"></div>
     <div id="basemap"><button data-b="ortho" class="on">Photo</button><button data-b="osm">Plan</button></div>
+    <div id="viewopts"><label for="optCell">Résolution</label><select id="optCell"><option value="1">1 m</option><option value="2">2 m</option><option value="3">3 m</option><option value="5">5 m</option><option value="10">10 m</option></select>
+      <label class="sm"><input type="checkbox" id="optSmooth"> Lisser</label></div>
     <div id="legend"></div>
     <div id="samplebar" class="drawbar2"><span id="sampleTxt"></span>
       <input type="text" inputmode="decimal" id="sampleKg" placeholder="kg/m²" style="width:90px;min-height:34px;padding:4px 8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)">

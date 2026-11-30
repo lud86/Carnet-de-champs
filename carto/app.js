@@ -99,6 +99,12 @@ mapReady.then(() => {
   map.on('mouseenter', 'fields-fill', () => { if (!S.drawing) map.getCanvas().style.cursor = 'pointer'; });
   map.on('mouseleave', 'fields-fill', () => { map.getCanvas().style.cursor = ''; });
 });
+function initViewOpts() {
+  $('optCell').value = String(S.view.cell); $('optSmooth').checked = !!S.view.smooth;
+  const save = () => { try { localStorage.setItem('cp-view', JSON.stringify(S.view)); } catch (e) {} };
+  $('optCell').onchange = () => { S.view.cell = +$('optCell').value; save(); if (S.shown && S.shown.kind === 'yield') { const y = S.yields.find(x => x.id === S.shown.id); if (y) showYield(y); } };
+  $('optSmooth').onchange = () => { S.view.smooth = $('optSmooth').checked; save(); if (S.redraw && map.getLayoutProperty('grid', 'visibility') === 'visible') S.redraw(); };
+}
 document.querySelectorAll('#basemap button').forEach(b => b.onclick = () => {
   S.base = b.dataset.b;
   document.querySelectorAll('#basemap button').forEach(x => x.classList.toggle('on', x === b));
@@ -118,7 +124,8 @@ function onMapClick(e) {
 // net pour les classes, et découpé exactement sur le contour de la parcelle (bords anticrénelés).
 function showGrid(values, colorFn, legend, opt) {
   opt = opt || {};
-  const g = opt.grid || S.g, smooth = !legend || !legend.classes ? opt.smooth !== false : false;
+  S.redraw = () => showGrid(values, colorFn, legend, opt);
+  const g = opt.grid || S.g, smooth = (!legend || !legend.classes) && opt.smooth !== false && S.view.smooth;
   const f = Math.max(1, Math.min(8, Math.floor(1600 / Math.max(g.nx, g.ny))));
   const W = g.nx * f, H = g.ny * f;
   const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
@@ -162,15 +169,39 @@ function showGrid(values, colorFn, legend, opt) {
   setLegend(legend);
 }
 // Grille fine (3 m) d'une carte de rendement, recalculée à partir des points nettoyés, gardée en mémoire
+// Options d'affichage (résolution des cartes issues de points, lissage), mémorisées dans le navigateur
+S.view = { cell: 3, smooth: true };
+try { Object.assign(S.view, JSON.parse(localStorage.getItem('cp-view') || '{}')); } catch (e) {}
+S.redraw = null;
+// Données associées aux points de récolte
+const VARS = { yield: { label: 'Rendement', unit: 't/ha', d: 2 }, wet: { label: 'Rendement brut humide', unit: 't/ha', d: 2 }, moist: { label: 'Humidité du grain', unit: '%', d: 1 }, speed: { label: 'Vitesse', unit: 'km/h', d: 1 }, alt: { label: 'Altitude (relief)', unit: 'm', d: 1 }, width: { label: 'Largeur de coupe', unit: 'm', d: 2 }, fuel: { label: 'Consommation', unit: 'L/h', d: 1 } };
+const varInfo = k => VARS[k] || { label: k.replace(/^a:/, ''), unit: '', d: 2 };
+// Grille fine d'une donnée de récolte, recalculée à la résolution choisie à partir des points, gardée en mémoire
 const FINE = new Map();
-function fineYieldGrid(y) {
+function fineYieldGrid(y, key) {
+  key = key || 'yield';
   if (!y.pts || y.pts.length < 60 || !S.field) return null;
-  const key = y.id + '|' + S.field.id;
-  if (FINE.has(key)) return FINE.get(key);
-  const g = C.makeGrid(S.field.rings, 3), pts = [];
-  for (let i = 0; i < y.pts.length; i += 3) pts.push({ lon: y.pts[i], lat: y.pts[i + 1], v: y.pts[i + 2] });
-  const r = { g, grid: C.idwToGrid(pts, g, null, 7) };
-  FINE.set(key, r); return r;
+  const vals = key === 'yield' ? null : (y.layers || {})[key]; if (key !== 'yield' && !vals) return null;
+  const cell = +S.view.cell || 3, ck = `${y.id}|${key}|${cell}|${S.field.id}`;
+  if (FINE.has(ck)) return FINE.get(ck);
+  const g = C.makeGrid(S.field.rings, cell), pts = [];
+  for (let i = 0, k = 0; i < y.pts.length; i += 3, k++) { const v = vals ? vals[k] : y.pts[i + 2]; if (Number.isFinite(v)) pts.push({ lon: y.pts[i], lat: y.pts[i + 1], v }); }
+  const r = { g, grid: C.idwToGrid(pts, g, null, Math.max(5, cell * 2)) };
+  if (FINE.size > 12) FINE.delete(FINE.keys().next().value);
+  FINE.set(ck, r); return r;
+}
+// Couches associées aux points gardés (tableaux alignés sur pts) + grilles 10 m pour les zones
+function buildLayers(points, fl, getters) {
+  const layers = {}, grids = {}, mask = C.gridMask(fl.g, fl.rings);
+  for (const [k, get] of Object.entries(getters)) {
+    const arr = Float32Array.from(points, q => { const v = +get(q); return Number.isFinite(v) ? v : NaN; });
+    const fin = C.finite(arr); if (fin.length < points.length * 0.3) continue;
+    const d = C.describe(fin); if (!(d.max > d.min)) continue;
+    if (k === 'alt') { const s = fin.slice().sort((p, q) => p - q), q1 = C.quantile(s, 0.25), q3 = C.quantile(s, 0.75), lo = q1 - 4 * (q3 - q1) - 2, hi = q3 + 4 * (q3 - q1) + 2; for (let i = 0; i < arr.length; i++) if (arr[i] < lo || arr[i] > hi) arr[i] = NaN; }
+    layers[k] = arr;
+    grids[k] = C.idwToGrid(points.map((q, i) => ({ lon: q.lon, lat: q.lat, v: arr[i] })).filter(q => Number.isFinite(q.v)), fl.g, mask);
+  }
+  return { layers, grids };
 }
 function hideGrid() { if (map.getLayer('grid')) map.setLayoutProperty('grid', 'visibility', 'none'); setLegend(null); S.shown = null; }
 function setLegend(l) {
@@ -923,14 +954,18 @@ async function importYield() {
   const k0 = p.keys, spd = k0.find(k => /speed|vitesse/i.test(k)), hd = k0.find(k => /heading|track|^cap$|^dir/i.test(k));
   status('Nettoyage et interpolation…');
   await new Promise(r => setTimeout(r, 30));
-  const pts = p.rows.map(r => ({ lon: r.__lon, lat: r.__lat, v: +r[attr] * fac, speed: spd ? +r[spd] : NaN, heading: hd ? +r[hd] : NaN }));
+  const pts = p.rows.map(r => ({ lon: r.__lon, lat: r.__lat, v: +r[attr] * fac, speed: spd ? +r[spd] : NaN, heading: hd ? +r[hd] : NaN, row: r }));
   const cl = C.cleanYield(pts);
   const g = fl.g, mask = C.gridMask(g, fl.rings);
   const inField = cl.points.filter(q => C.pointInPolygon(q.lon, q.lat, fl.rings));
   const grid = C.idwToGrid(inField, g, mask);
   const xy = new Float64Array(inField.length * 3); inField.forEach((q, i) => { xy[i * 3] = q.lon; xy[i * 3 + 1] = q.lat; xy[i * 3 + 2] = q.v; });
   const d = C.describe(grid);
-  const rec = { id: `${fl.id}|${Date.now()}`, fieldId: fl.id, name: p.name, year: $('yYear').value.trim(), crop: $('yCrop').value.trim(), unit: 't/ha', nRaw: p.rows.length, nKept: inField.length, reasons: cl.reasons, pts: xy, grid, mean: d.mean, created: Date.now() };
+  const extra = p.keys.filter(k => k !== attr && !/^(lat|lon|lng|long)|time|date|heure|^id$|^fid$|objectid|^x$|^y$|heading|^cap$|track|accum|cumul/i.test(k)).slice(0, 12);
+  const known = k => /moist|humid/i.test(k) ? 'moist' : /speed|vitesse/i.test(k) ? 'speed' : /elev|alti/i.test(k) ? 'alt' : /width|largeur/i.test(k) ? 'width' : 'a:' + k;
+  const getters = {}; for (const k of extra) { const kk = known(k); if (!getters[kk]) getters[kk] = q => q.row[k]; }
+  const ex = buildLayers(inField, fl, getters);
+  const rec = { layers: ex.layers, layerGrids: ex.grids, id: `${fl.id}|${Date.now()}`, fieldId: fl.id, name: p.name, year: $('yYear').value.trim(), crop: $('yCrop').value.trim(), unit: 't/ha', nRaw: p.rows.length, nKept: inField.length, reasons: cl.reasons, pts: xy, grid, mean: d.mean, created: Date.now() };
   await DB.put('yields', rec);
   pendingYield = null; $('yieldForm').innerHTML = ''; status('');
   if (!S.field || S.field.id !== fl.id) await selectField(fl.id); else { S.yields.unshift(rec); refreshAll(); }
@@ -1031,7 +1066,7 @@ async function importAdmSelection() {
     for (const o of g.ops) for (let i = 0; i < o.n; i++) {
       let v = o.wet[i] / 1000;
       if (norm && Number.isFinite(hstd) && Number.isFinite(o.moist[i]) && o.moist[i] > 0 && o.moist[i] < 60) v *= (100 - o.moist[i]) / (100 - hstd);
-      pts.push({ lon: o.lon[i], lat: o.lat[i], v, speed: o.speed[i], heading: o.heading[i] });
+      pts.push({ lon: o.lon[i], lat: o.lat[i], v, wet: o.wet[i] / 1000, moist: o.moist[i], speed: o.speed[i], heading: o.heading[i], alt: o.alt ? o.alt[i] : NaN, width: o.width ? o.width[i] : NaN, fuel: o.fuel ? o.fuel[i] : NaN });
     }
     const cl = C.cleanYield(pts);
     const mask = C.gridMask(fl.g, fl.rings);
@@ -1040,7 +1075,8 @@ async function importAdmSelection() {
     const grid = C.idwToGrid(inF, fl.g, mask), d = C.describe(grid);
     const xy = new Float64Array(inF.length * 3); inF.forEach((q, i) => { xy[i * 3] = q.lon; xy[i * 3 + 1] = q.lat; xy[i * 3 + 2] = q.v; });
     const nf = norm && Number.isFinite(hstd) && Number.isFinite(g.moist) ? (100 - g.moist) / (100 - hstd) : 1;
-    const rec = { id: `adm|${fl.id}|${slug(crop)}|${g.year}`, fieldId: fl.id, source: 'ADAPT', name: P.name, srcField: g.field, date: g.t0 ? new Date(g.t0 * 1000).toISOString().slice(0, 10) : '', year: g.year, crop, unit: 't/ha',
+    const ex = buildLayers(inF, fl, { wet: q => q.wet, moist: q => q.moist, speed: q => q.speed, alt: q => q.alt, width: q => q.width, fuel: q => q.fuel });
+    const rec = { layers: ex.layers, layerGrids: ex.grids, id: `adm|${fl.id}|${slug(crop)}|${g.year}`, fieldId: fl.id, source: 'ADAPT', name: P.name, srcField: g.field, date: g.t0 ? new Date(g.t0 * 1000).toISOString().slice(0, 10) : '', year: g.year, crop, unit: 't/ha',
       normalized: norm && Number.isFinite(hstd), hstd, tonnes: g.massKg / 1000 * nf, ha: g.areaM2 / 1e4, moist: g.moist, nRaw: pts.length, nKept: inF.length, reasons: cl.reasons, pts: xy, grid, mean: d.mean, created: Date.now() };
     await DB.put('yields', rec); last = rec;
   }
@@ -1050,14 +1086,27 @@ async function importAdmSelection() {
 }
 function yieldLabel(y) { return `Rendement ${y.date ? frDate(y.date) : y.year}${y.crop ? ' ' + y.crop : ''}`; }
 function showYield(y) {
-  const d = C.describe(y.grid), lo = d.p5, hi = d.p95;
-  const fn = v => C.relColor((v - lo) / (hi - lo || 1));
-  S.shown = { kind: 'yield', id: y.id };
-  const fine = fineYieldGrid(y);
-  showGrid(fine ? fine.grid : y.grid, fn, { title: yieldLabel(y) + ' (t/ha)', fn, min: lo, max: hi, d: 1 }, fine ? { grid: fine.g } : {});
+  const key = S.yvar && (S.yvar === 'yield' || (y.layers && y.layers[S.yvar])) ? S.yvar : 'yield';
+  const base = key === 'yield' ? y.grid : y.layerGrids[key], info = varInfo(key);
+  const fine = fineYieldGrid(y, key), vals = fine ? fine.grid : base;
+  const d = C.describe(key === 'yield' ? y.grid : base);
+  const lo = key === 'yield' ? d.p5 : d.p5, hi = d.p95 > lo ? d.p95 : lo + 1;
+  const fn = key === 'yield' || key === 'wet' ? v => C.relColor((v - lo) / (hi - lo)) : key === 'alt' ? v => C.terrainColor((v - lo) / (hi - lo)) : v => C.seqColor((v - lo) / (hi - lo));
+  S.shown = { kind: 'yield', id: y.id, key };
+  showGrid(vals, fn, { title: `${info.label} · ${yieldLabel(y).replace(/^Rendement /, '')}${info.unit ? ` (${info.unit})` : ''}`, fn, min: lo, max: hi, d: info.d }, fine ? { grid: fine.g } : {});
   renderYields();
 }
+function renderYieldVars() {
+  const y = S.shown && S.shown.kind === 'yield' ? S.yields.find(x => x.id === S.shown.id) : null;
+  const keys = y ? ['yield'].concat(Object.keys(y.layers || {})) : [];
+  $('yieldVarBox').hidden = !y || keys.length < 2;
+  if (!y) return;
+  $('yieldVar').innerHTML = keys.map(k => { const i = varInfo(k); return `<option value="${esc(k)}">${esc(i.label)}${i.unit ? ` (${esc(i.unit)})` : ''}</option>`; }).join('');
+  $('yieldVar').value = S.shown.key || 'yield';
+}
+$('yieldVar').onchange = () => { S.yvar = $('yieldVar').value; const y = S.yields.find(x => x.id === S.shown.id); if (y) showYield(y); };
 function renderYields() {
+  renderYieldVars();
   $('yieldList').innerHTML = !S.field ? '<div class="empty">Sélectionnez une parcelle pour voir ses cartes.</div>'
     : S.yields.length ? S.yields.map(y => { const r = y.reasons || {}; return `<div class="item ${S.shown && S.shown.id === y.id ? 'on' : ''}" data-id="${esc(y.id)}"><div class="grow"><b>${esc(yieldLabel(y))}</b><small>${y.carnet ? `${fmt(y.mean, 2)} t/ha · ${fmt(y.tonnes, 1)} t sur ${fmt(y.ha, 2)} ha${Number.isFinite(y.moist) ? ` · ${fmt(y.moist, 1)} % hum.` : ''} · YieldFlo, via le Carnet` : `${fmt(y.mean, 2)} t/ha${y.normalized ? ` aux normes (${y.hstd} %)` : ''}${Number.isFinite(y.moist) && y.source === 'ADAPT' ? ` · ${fmt(y.moist, 1)} % hum. récolte` : ''}${y.srcField ? ` · console : ${esc(y.srcField)}` : ''} · ${y.nKept.toLocaleString('fr-FR')} / ${y.nRaw.toLocaleString('fr-FR')} points gardés · retirés : ${r.nul || 0} nuls, ${(r.vitesse || 0) + (r.virage || 0)} arrêts/virages, ${(r.aberrant || 0) + (r.local || 0)} aberrants`}</small></div>${y.carnet ? '' : '<button class="btn small danger" data-act="del">✕</button>'}</div>`; }).join('')
       : '<div class="empty">Aucune carte de rendement pour cette parcelle.</div>';
@@ -1076,7 +1125,7 @@ $('yieldList').onclick = async e => {
 function layersOfField() {
   const L = [];
   for (const s of S.scenes.slice().reverse()) if (s.valid >= 0.8) L.push({ id: 's:' + s.key, label: sceneLabel(s), grid: s.grid, kind: 'ndvi', d: 2 });
-  for (const y of S.yields) L.push({ id: 'y:' + y.id, label: yieldLabel(y) + ' (t/ha)', grid: y.grid, kind: 'yield', d: 2 });
+  for (const y of S.yields) { L.push({ id: 'y:' + y.id, label: yieldLabel(y) + ' (t/ha)', grid: y.grid, kind: 'yield', d: 2 }); for (const [k, gr] of Object.entries(y.layerGrids || {})) { const i = varInfo(k); L.push({ id: 'y:' + y.id + '|' + k, label: `${i.label} · ${yieldLabel(y).replace(/^Rendement /, '')}${i.unit ? ` (${i.unit})` : ''}`, grid: gr, kind: 'yield', d: i.d }); } }
   for (const b of (S.bio || []).slice().sort((p, q) => q.date.localeCompare(p.date))) {
     const cal = bioCal(b.camp, b.stage, b.index || 'lai');
     if (cal) L.push({ id: 'b:' + b.key, label: `Biomasse ${STAGE[b.stage]} ${b.camp} (kg/m²)`, grid: bioGrid(b, cal), kind: 'bio', d: 2 });
@@ -1361,7 +1410,7 @@ window.addEventListener('hashchange', handleHash);
 
 // ---------- Démarrage ----------
 (async () => {
-  initSatControls(); initBio();
+  initSatControls(); initBio(); initViewOpts();
   try { await DB.open(); } catch (e) { flash('Stockage local indisponible dans ce navigateur.', 10000); return; }
   try { const m = await DB.get('meta', 'carnet'); if (m) { CARNET.data = m.data; CARNET.when = new Date(m.when); } } catch (e) {}
   await loadSamples(); await refreshBioAll();
