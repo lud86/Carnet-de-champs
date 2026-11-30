@@ -374,6 +374,31 @@ class YearFile:
         return {"year": self.year, "date": s0["date"][:10], "n": len(sel), "mean": round(float(np.nanmean(m)) / 10000, 4), "data": pack(g)}
 
 
+def publish(store, fields, touched, years_done, peaked):
+    """Met à jour les NDVI au pic des parcelles-années modifiées puis l'index (lu par Carto Plaine)."""
+    index = {"v": 1, "updated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="minutes"), "fields": [], "progress": years_done}
+    old_index = {x["id"]: x for x in (store.get_json("index.json") or {}).get("fields", [])}
+    for f in fields:
+        todo = [(y, yf) for (fid, y), yf in touched.items() if fid == f.id and (fid, y) not in peaked]
+        peaks = None
+        if todo or f.id not in old_index:
+            peaks = store.get_json(f"fields/{f.id}/peaks.json") or {"v": 1, "field": f.id, "years": []}
+            if peaks.get("grid", {}).get("nx") != f.nx or peaks.get("grid", {}).get("ny") != f.ny:
+                peaks = {"v": 1, "field": f.id, "years": []}
+            for y, yf in todo:
+                p = yf.peak()
+                peaks["years"] = [x for x in peaks["years"] if x["year"] != y] + ([p] if p else [])
+                peaked.add((f.id, y))
+            peaks["grid"] = f.grid()
+            peaks["years"].sort(key=lambda x: -x["year"])
+            store.put_json(f"fields/{f.id}/peaks.json", peaks)
+        old = old_index.get(f.id, {})
+        yrs = set(old.get("years", [])) | {y for (fid, y), yf in touched.items() if fid == f.id and yf.scenes}
+        pk = [x["year"] for x in peaks["years"]] if peaks else old.get("peaks", [])
+        index["fields"].append({"id": f.id, "name": f.name, "years": sorted(yrs, reverse=True), "peaks": pk})
+    store.put_json("index.json", index)
+
+
 # ---------------------------------------------------------------- programme principal
 def main():
     store = Store()
@@ -389,6 +414,7 @@ def main():
     years_done = state.setdefault("years", {})
     first_year = int(os.environ.get("FIRST_YEAR", "1984"))
     touched = {}  # (fid, year) -> YearFile
+    peaked = set()  # parcelles-années dont le NDVI au pic est à jour
     n_items = 0
     stop = False
     for year in range(NOW.year, first_year - 1, -1):  # du plus récent au plus ancien
@@ -427,6 +453,14 @@ def main():
                 n_items += 1
                 if n_items % 25 == 0:
                     log(f"  {n_items} images traitées")
+                if n_items % 60 == 0:  # enregistrement régulier : les cartes apparaissent au fil de l'eau
+                    for (fid, y), yf in list(touched.items()):
+                        if y == year:
+                            yf.save()
+                            peaked.discard((fid, y))
+                    state["done"] = sorted(done)
+                    store.put_json("state.json", state)
+                    publish(store, fields, touched, years_done, peaked)
             if complete:
                 years_done[key] = "complet"
             # enregistrement au fil de l'eau : rien n'est perdu si le temps imparti est dépassé
@@ -435,33 +469,15 @@ def main():
                     yf.save()
             state["done"] = sorted(done)
             store.put_json("state.json", state)
+            for (fid, y) in list(peaked):
+                if y == year:
+                    peaked.discard((fid, y))
+            publish(store, fields, touched, years_done, peaked)
             if stop:
                 break
         if stop:
             break
-    # NDVI au pic et index
-    log("Calcul des NDVI au pic")
-    index = {"v": 1, "updated": NOW.isoformat(timespec="minutes"), "fields": [], "progress": years_done}
-    old_index = {x["id"]: x for x in (store.get_json("index.json") or {}).get("fields", [])}
-    for f in fields:
-        peaks = store.get_json(f"fields/{f.id}/peaks.json") or {"v": 1, "field": f.id, "years": []}
-        if peaks.get("grid", {}).get("nx") != f.nx or peaks.get("grid", {}).get("ny") != f.ny:
-            peaks = {"v": 1, "field": f.id, "years": []}
-        changed = False
-        for (fid, y), yf in touched.items():
-            if fid != f.id:
-                continue
-            p = yf.peak()
-            peaks["years"] = [x for x in peaks["years"] if x["year"] != y] + ([p] if p else [])
-            changed = True
-        if changed or "grid" not in peaks:
-            peaks["grid"] = f.grid()
-            peaks["years"].sort(key=lambda x: -x["year"])
-            store.put_json(f"fields/{f.id}/peaks.json", peaks)
-        old = old_index.get(f.id, {})
-        yrs = set(old.get("years", [])) | {y for (fid, y), yf in touched.items() if fid == f.id and yf.scenes}
-        index["fields"].append({"id": f.id, "name": f.name, "years": sorted(yrs, reverse=True), "peaks": [x["year"] for x in peaks["years"]]})
-    store.put_json("index.json", index)
+    publish(store, fields, touched, years_done, peaked)
     log(f"Terminé : {n_items} image(s) traitée(s) cette fois-ci.")
 
 
