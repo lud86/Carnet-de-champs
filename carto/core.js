@@ -504,6 +504,18 @@
     let se = 0; for (let i = 0; i < n; i++) se += (ys[i] - (a + b * xs[i])) ** 2;
     return { a, b, n, r2: syy ? 1 - se / syy : 0, rmse: Math.sqrt(se / n) };
   }
+  // Teneur critique en azote des parties aériennes (% MS) selon la biomasse W (t MS/ha) :
+  // blé d'hiver Justes et al. 1994 (Nc = 5,35·W^-0,442, plafond 4,4 % sous 1,55 t), colza Colnenne et al. 1998
+  // (4,48·W^-0,25, 4,63 % sous 0,88 t), maïs Plénet et Lemaire 2000 (3,40·W^-0,37, 3,4 % sous 1 t).
+  const NCRIT = {
+    ble: { a: 5.35, b: 0.442, w0: 1.55, max: 4.4 },
+    colza: { a: 4.48, b: 0.25, w0: 0.88, max: 4.63 },
+    mais: { a: 3.40, b: 0.37, w0: 1, max: 3.40 }
+  };
+  function nCritPct(curve, W) { const c = NCRIT[curve] || NCRIT.ble; return W <= c.w0 ? c.max : c.a * Math.pow(W, -c.b); }
+  // azote absorbé (kg N/ha) à partir de la matière sèche en kg/m², à nutrition non limitante
+  function nFromDM(curve, kgm2) { if (!(kgm2 >= 0)) return NaN; const W = kgm2 * 10; return W * 10 * nCritPct(curve, W); }
+
   // valeur moyenne d'une grille autour d'un point (3 × 3 cellules)
   function gridAt(grid, g, lon, lat) {
     const i0 = Math.floor((lon - g.west) / g.dLon), j0 = Math.floor((g.north - lat) / g.dLat);
@@ -539,7 +551,7 @@
     pointInRing, pointInPolygon, bboxOf, polygonAreaHa, makeGrid, cellCenter, gridMask, cellOf, sampleToGrid,
     finite, quantile, describe, kmeans1d, classify, majorityFilter, fillGaps, burnPolygon, zoneStats,
     guessYieldAttr, guessUnitFactor, parseCsv, cleanYield, idwToGrid, gridToRects, writeShapefile, isClockwise,
-    ndviColor, relColor, seqColor, terrainColor, classColor, DRAWN, laiS2, linfit, gridAt
+    ndviColor, relColor, seqColor, terrainColor, classColor, DRAWN, laiS2, linfit, gridAt, nCritPct, nFromDM
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = Core; else root.Core = Core;
 })(typeof self !== 'undefined' ? self : this);

@@ -156,11 +156,12 @@ th{font-weight:600;color:var(--mute)}
     </section>
 
     <section class="tab" id="tab-biomasse">
-      <div id="bioNoField" class="empty">Sélectionnez d'abord une parcelle de colza.</div>
+      <div id="bioNoField" class="empty">Sélectionnez d'abord une parcelle.</div>
       <div id="bioBody" hidden>
-        <h2>Biomasse du colza</h2>
+        <h2>Biomasse et azote absorbé</h2>
         <div class="row">
-          <div style="flex:2 1 170px"><label for="bioCamp">Campagne</label><select id="bioCamp"></select></div>
+          <div style="flex:2 1 150px"><label for="bioCrop">Culture</label><select id="bioCrop"></select></div>
+          <div style="flex:2 1 150px"><label for="bioCamp">Campagne</label><select id="bioCamp"></select></div>
           <div><label for="bioStage">Stade</label><select id="bioStage"><option value="EH">Entrée d'hiver</option><option value="SH">Sortie d'hiver</option></select></div>
         </div>
         <div class="row">
@@ -173,8 +174,19 @@ th{font-weight:600;color:var(--mute)}
         <div id="bioInfo"></div>
         <label for="bioIdx">Indice utilisé pour la biomasse</label>
         <select id="bioIdx"><option value="lai">LAI (recommandé)</option><option value="ndre">NDRE</option><option value="ndvi">NDVI</option></select>
+        <div id="bioSpring" class="empty" hidden></div>
+        <div id="bioTalBox" hidden>
+          <h2>Référence sans pesée</h2>
+          <label for="bioTalles">Talles primaires par plante (moyenne observée)</label>
+          <select id="bioTalles"><option value="">—</option><option value="0">Pas de talle</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">Plus de 5</option></select>
+          <div id="bioTalRes"></div>
+        </div>
+        <div id="bioSampBox">
         <h2>Pesées</h2>
-        <p class="hint">Pesées de colza vert au m² (comme pour la réglette azote), faites à quelques jours de l'image. Elles servent à toutes les parcelles de colza du même stade et de la même campagne : visez des zones faibles, moyennes et fortes.</p>
+        <div class="row">
+          <div><label for="bioUnit">Valeur mesurée</label><select id="bioUnit"></select></div>
+        </div>
+        <p class="hint" id="bioUnitHint"></p>
         <div class="row">
           <button class="btn ghost" id="btnSample">Ajouter une pesée sur la carte</button>
           <span class="btn ghost file">Importer un CSV<input type="file" id="inSamples" accept=".csv,.txt"></span>
@@ -183,8 +195,11 @@ th{font-weight:600;color:var(--mute)}
         <h2>Calage</h2>
         <div id="bioCal"></div>
         <div id="bioRes"></div>
+        </div>
+        <div id="bioSum"></div>
+        <div id="ndBox">
         <h2>Dose d'azote au printemps</h2>
-        <p class="hint">Bilan du référentiel GREN Nouvelle-Aquitaine (annexe 2.4 colza), le même que la Réglette azote colza : besoin de 7 kg N par quintal, azote absorbé = biomasse × 65 en sortie d'hiver (× 50 en entrée d'hiver), correction si le gel a fait baisser la biomasse, dose plafonnée à 250 kg N/ha.</p>
+        <p class="hint">Bilan du référentiel GREN Nouvelle-Aquitaine (annexe 2.4 colza), le même que la Réglette azote colza : besoin de 7 kg N par quintal, azote absorbé = carte d'azote ci-dessus (biomasse verte × 65 en sortie d'hiver, × 50 en entrée d'hiver), correction si le gel a fait baisser la biomasse, dose plafonnée à 250 kg N/ha.</p>
         <div id="ndForm">
           <div class="row">
             <div><label for="ndY">Objectif de rendement (q/ha)</label><input type="number" id="ndY" min="0" step="1"></div>
@@ -208,6 +223,7 @@ th{font-weight:600;color:var(--mute)}
           <button class="btn" id="btnNdoseRx">Préparer la modulation</button>
         </div>
         <p class="hint">Valeurs par défaut du référentiel quand rien n'est mesuré : reliquat 20 (sol superficiel) ou 30 (profond), minéralisation 20 ou 40, reliquat à la récolte 15 ou 30. Vérifiez qu'elles correspondent à l'arrêté en vigueur et à votre plan prévisionnel de fumure.</p>
+        </div>
       </div>
     </section>
 
