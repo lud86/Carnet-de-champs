@@ -1425,8 +1425,8 @@ const PC = {
   seigle: { label: 'Seigle', b: 2.3, y: 55, d: 110, dens: 250, unit: 'grains/m²', spread: 15, dir: -1 },
   avoine: { label: 'Avoine', b: 2.2, y: 55, d: 100, dens: 300, unit: 'grains/m²', spread: 15, dir: -1 },
   colza: { label: 'Colza', b: 7, y: 35, d: 160, dens: 35, unit: 'grains/m²', spread: 15, dir: -1, nNote: 'Pour le colza, préférez le calcul par la biomasse (onglet Biomasse) : il tient compte de l\'azote déjà absorbé.' },
-  mais: { label: 'Maïs grain', b: null, y: 110, d: 180, dens: 90000, unit: 'grains/ha', spread: 10, dir: 1, nNote: 'Pour le maïs, le besoin par quintal dépend de l\'objectif (référentiel GREN, annexe 2.2) : saisissez la valeur de votre plan de fumure.' },
-  tournesol: { label: 'Tournesol', b: null, y: 30, d: 50, dens: 65000, unit: 'grains/ha', spread: 10, dir: 1, nNote: 'Le tournesol relève de la méthode pivot du référentiel (pas de besoin par quintal) : modulation de l\'azote déconseillée ici.' },
+  mais: { label: 'Maïs grain', b: null, y: 110, d: 180, dens: 90000, unit: 'grains/ha', spread: 10, dir: 1, curve: [100, 80000, 140, 100000], nNote: 'Pour le maïs, le besoin par quintal dépend de l\'objectif (référentiel GREN, annexe 2.2) : saisissez la valeur de votre plan de fumure.' },
+  tournesol: { label: 'Tournesol', b: null, y: 30, d: 50, dens: 65000, unit: 'grains/ha', spread: 10, dir: 1, curve: [25, 55000, 40, 70000], nNote: 'Le tournesol relève de la méthode pivot du référentiel (pas de besoin par quintal) : modulation de l\'azote déconseillée ici.' },
   pois: { label: 'Pois / protéagineux', b: null, y: 45, d: 0, dens: 80, unit: 'grains/m²', spread: 15, dir: -1, nNote: 'Légumineuse : pas de fertilisation azotée.' }
 };
 function initPreco() {
@@ -1439,7 +1439,13 @@ function pcDefaults() {
   $('pcY').value = c.y; $('pcD').value = c.d; $('pcB').value = c.b ?? '';
   $('pcNHint').textContent = c.nNote || `Besoin par défaut du référentiel GREN Nouvelle-Aquitaine pour ${c.label.toLowerCase()} : ${String(c.b).replace('.', ',')} kg N/q (à adapter selon la variété).`;
   $('pcPmg').disabled = c.unit !== 'grains/m²';
+  const cv = c.curve || [Math.round(c.y * 0.75), Math.round(c.dens * 1.1), Math.round(c.y * 1.2), Math.round(c.dens * 0.9)];
+  $('pcYs').value = c.y; $('pcYlo').value = cv[0]; $('pcDlo').value = cv[1]; $('pcYhi').value = cv[2]; $('pcDhi').value = cv[3];
+  $('pcMethod').value = c.curve ? 'curve' : 'pct'; pcMethodUI();
+  document.querySelectorAll('.pcDensU').forEach(x => x.textContent = c.unit);
 }
+function pcMethodUI() { const cu = $('pcMethod').value === 'curve'; $('pcPct').hidden = cu; $('pcCurve').hidden = !cu; }
+$('pcMethod').onchange = pcMethodUI;
 $('pcCrop').onchange = pcDefaults;
 $('pcProd').onchange = () => { $('pcSeed').hidden = $('pcProd').value !== 'seed'; $('pcN').hidden = $('pcProd').value !== 'N'; };
 // toutes les cartes disponibles, de la plus récente à la plus ancienne
@@ -1477,49 +1483,89 @@ function pcPotential(layers) {
   }
   return { P, SD, n: rels.length };
 }
+// dose de semis selon la méthode choisie : ± % autour de la référence, ou courbe densité / rendement attendu (variété)
+function pcSeedDose(p, ctx) {
+  if (ctx.method === 'curve') {
+    const y = ctx.Y * p, t = Math.max(0, Math.min(1, (y - ctx.Ylo) / (ctx.Yhi - ctx.Ylo || 1)));
+    return ctx.Dlo + (ctx.Dhi - ctx.Dlo) * t;
+  }
+  const t = Math.max(-1, Math.min(1, (p - 1) / ctx.maxDev));
+  return ctx.B * (1 + ctx.dir * ctx.s * t);
+}
 $('btnPreco').onclick = async () => {
   const ids = new Set([...document.querySelectorAll('[data-pc]:checked')].map(x => x.dataset.pc));
   const layers = pcHistory().filter(l => ids.has(l.id));
   if (!layers.length) { flash('Cochez au moins une carte de l\'historique.'); return; }
   const { P, SD, n } = pcPotential(layers);
-  const k = +$('pcK').value, thr = +$('pcStab').value;
-  const centers = C.kmeans1d(Array.from(P).filter((v, i) => S.mask[i]), k);
-  if (centers.length < k) { flash('Pas assez de données pour cette parcelle.'); return; }
-  let cls = C.majorityFilter(C.classify(P, S.mask, centers), S.g, 2); cls = C.fillGaps(cls, S.mask, S.g);
-  const unstable = thr > 0 && n >= 2;
-  if (unstable) for (let i = 0; i < cls.length; i++) if (S.mask[i] && SD[i] > thr) cls[i] = k + 1;
-  if (unstable) cls = C.majorityFilter(cls, S.g, 1);
-  const st = C.zoneStats(cls, P, S.g, S.mask);
-  const names = { 2: ['faible', 'fort'], 3: ['faible', 'moyen', 'fort'], 4: ['faible', 'moyen −', 'moyen +', 'fort'] }[k];
-  const defs = names.map((nm, i) => ({ id: i + 1, name: `Potentiel ${nm}`, color: C.classColor(i + 1, k), p: st[i + 1] ? st[i + 1].mean : centers[i] }));
-  if (unstable && st[k + 1] && st[k + 1].areaHa > 0) defs.push({ id: k + 1, name: 'Instable (varie selon les années)', color: [150, 120, 200], p: 1, unstable: true });
-  // doses
-  const crop = PC[$('pcCrop').value], prod = $('pcProd').value, r = rxState(), dz = {};
-  const maxDev = Math.max(0.01, ...defs.filter(d => !d.unstable).map(d => Math.abs(d.p - 1)));
-  let unit, type, def, step;
+  const detail = $('pcK').value, thr = +$('pcStab').value, unstable = thr > 0 && n >= 2;
+  const crop = PC[$('pcCrop').value], prod = $('pcProd').value, r = rxState();
+  // paramètres de dose
+  const vals = Array.from(P).filter((v, i) => S.mask[i] && Number.isFinite(v));
+  if (vals.length < 20) { flash('Pas assez de données pour cette parcelle.'); return; }
+  const dev = vals.map(v => Math.abs(v - 1)).sort((p, q) => p - q);
+  const ctx = { method: $('pcMethod').value, B: +$('pcDens').value, s: +$('pcSpread').value / 100, dir: +$('pcDir').value, maxDev: Math.max(0.01, C.quantile(dev, 0.95)),
+    Y: +$('pcYs').value, Ylo: +$('pcYlo').value, Dlo: +$('pcDlo').value, Yhi: +$('pcYhi').value, Dhi: +$('pcDhi').value };
+  const pmg = +$('pcPmg').value, toKg = prod === 'seed' && crop.unit === 'grains/m²' && pmg > 0;
+  let unit, type, step, ref, doseOf;
   if (prod === 'seed') {
-    const B = +$('pcDens').value, s = +$('pcSpread').value / 100, dir = +$('pcDir').value, pmg = +$('pcPmg').value;
-    const toKg = crop.unit === 'grains/m²' && pmg > 0;
-    for (const d of defs) { const t = d.unstable ? 0 : Math.max(-1, Math.min(1, (d.p - 1) / maxDev)); dz[d.id] = B * (1 + dir * s * t); }
-    if (toKg) for (const id in dz) dz[id] = dz[id] * pmg / 100;
-    def = toKg ? B * pmg / 100 : B; unit = toKg ? 'kg/ha' : crop.unit; type = toKg ? 'SK' : crop.unit === 'grains/ha' ? 'SG' : 'X'; step = toKg ? 1 : crop.unit === 'grains/ha' ? 1000 : 5;
+    if (ctx.method === 'curve' && !(ctx.Y > 0 && ctx.Yhi > ctx.Ylo)) { flash('Complétez la courbe : rendement moyen attendu et deux points rendement → densité.'); return; }
+    unit = toKg ? 'kg/ha' : crop.unit; type = toKg ? 'SK' : crop.unit === 'grains/ha' ? 'SG' : 'X'; step = toKg ? 1 : crop.unit === 'grains/ha' ? 1000 : 5;
+    const conv = v => toKg ? v * pmg / 100 : v;
+    doseOf = p => conv(pcSeedDose(p, ctx)); ref = doseOf(1);
     r.name = `Semis ${crop.label.toLowerCase()}`;
   } else {
     const Y = +$('pcY').value, D = +$('pcD').value, b = +$('pcB').value;
     if (!(b > 0)) { flash('Indiquez le besoin en azote par quintal (kg N/q) pour cette culture.'); return; }
-    for (const d of defs) dz[d.id] = d.unstable ? D : D + b * Y * (d.p - 1);
-    def = D; unit = 'kg N/ha'; type = 'N'; step = 5;
+    unit = 'kg N/ha'; type = 'N'; step = 5; doseOf = p => D + b * Y * (p - 1); ref = D;
     r.name = `Azote ${crop.label.toLowerCase()}`;
   }
-  for (const id in dz) dz[id] = Math.max(0, Math.round(dz[id] / step) * step);
-  S.zones = { fieldId: S.field.id, src: 'preco', srcLabel: `Potentiel (${layers.length} carte${layers.length > 1 ? 's' : ''})`, k, centers, base: cls, defs: defs.map(({ id, name, color }) => ({ id, name, color })), drawn: [] };
+  const q = v => Math.max(0, Math.round(v / step) * step);
+  let cls, defs, dz = {};
+  if (detail === 'fine') {
+    // carte fine : dose calculée cellule par cellule sur le potentiel lissé (3 × 3), arrondie au pas du semoir ou de l'épandeur
+    const g = S.g, Ps = new Float32Array(P.length).fill(NaN);
+    for (let j = 0; j < g.ny; j++) for (let i = 0; i < g.nx; i++) {
+      const k = j * g.nx + i; if (!S.mask[k]) continue;
+      let s = 0, c = 0; for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) { const ii = i + di, jj = j + dj; if (ii < 0 || jj < 0 || ii >= g.nx || jj >= g.ny) continue; const v = P[jj * g.nx + ii]; if (Number.isFinite(v)) { s += v; c++; } }
+      Ps[k] = c ? s / c : NaN;
+      if (unstable && SD[k] > thr) Ps[k] = 1;
+    }
+    // écrêtage aux valeurs courantes (2 – 98 %) : quelques cellules extrêmes en bordure ne doivent pas donner de doses aberrantes
+    const sv = Array.from(Ps).filter(Number.isFinite).sort((p, q2) => p - q2), lo = C.quantile(sv, 0.02), hi = C.quantile(sv, 0.98);
+    for (let k = 0; k < Ps.length; k++) if (Number.isFinite(Ps[k])) Ps[k] = Math.min(hi, Math.max(lo, Ps[k]));
+    let st2 = step, levels;
+    const dose = new Float32Array(P.length).fill(NaN);
+    for (;;) {
+      for (let k = 0; k < P.length; k++) if (S.mask[k]) dose[k] = Number.isFinite(Ps[k]) ? Math.max(0, Math.round(doseOf(Ps[k]) / st2) * st2) : Math.round(ref / st2) * st2;
+      levels = [...new Set(Array.from(dose).filter(Number.isFinite))].sort((p, q2) => p - q2);
+      if (levels.length <= 15) break;
+      st2 *= 2; // au plus 15 niveaux de dose
+    }
+    cls = new Int16Array(P.length);
+    for (let k = 0; k < P.length; k++) if (S.mask[k]) cls[k] = levels.indexOf(dose[k]) + 1;
+    cls = C.fillGaps(C.majorityFilter(cls, S.g, 1), S.mask, S.g); // retire les cellules isolées
+    defs = levels.map((v, i) => ({ id: i + 1, name: `${fmt(v, 0)} ${unit}`, color: C.relColor(levels.length > 1 ? i / (levels.length - 1) : 0.5), dose: v }));
+    defs.forEach(d => dz[d.id] = d.dose);
+  } else {
+    const k = +detail;
+    const centers = C.kmeans1d(vals, k);
+    if (centers.length < k) { flash('Pas assez de données pour cette parcelle.'); return; }
+    cls = C.majorityFilter(C.classify(P, S.mask, centers), S.g, 2); cls = C.fillGaps(cls, S.mask, S.g);
+    if (unstable) { for (let i = 0; i < cls.length; i++) if (S.mask[i] && SD[i] > thr) cls[i] = k + 1; cls = C.majorityFilter(cls, S.g, 1); }
+    const st = C.zoneStats(cls, P, S.g, S.mask);
+    const names = { 2: ['faible', 'fort'], 3: ['faible', 'moyen', 'fort'], 4: ['faible', 'moyen −', 'moyen +', 'fort'] }[k];
+    defs = names.map((nm, i) => ({ id: i + 1, name: `Potentiel ${nm}`, color: C.classColor(i + 1, k), p: st[i + 1] ? st[i + 1].mean : centers[i] }));
+    if (unstable && st[k + 1] && st[k + 1].areaHa > 0) defs.push({ id: k + 1, name: 'Instable (varie selon les années)', color: [150, 120, 200], p: 1, unstable: true });
+    for (const d of defs) dz[d.id] = q(d.unstable ? ref : doseOf(d.p));
+  }
+  S.zones = { fieldId: S.field.id, src: 'preco', srcLabel: `Potentiel (${layers.length} carte${layers.length > 1 ? 's' : ''})`, base: cls, defs: defs.map(({ id, name, color }) => ({ id, name, color })), drawn: [] };
   await saveZones();
-  r.type = type; r.unit = unit; r.doses = dz; r.def = Math.round(def / step) * step;
-  r.min = 0; r.max = Math.max(...Object.values(dz)) * 1.5 || def * 2;
+  r.type = type; r.unit = unit; r.doses = dz; r.def = q(ref);
+  r.min = 0; r.max = Math.max(...Object.values(dz)) * 1.5 || ref * 2;
   await saveRx();
   const area = C.zoneStats(cls, null, S.g, S.mask);
-  $('pcRes').innerHTML = `<div class="scroll"><table><thead><tr><th>Zone</th><th>ha</th><th>Potentiel</th><th>Dose (${esc(unit)})</th></tr></thead><tbody>${defs.map(d => `<tr><td><span class="sw" style="display:inline-block;vertical-align:-3px;background:rgb(${d.color})"></span> ${esc(d.name)}</td><td>${fmt(area[d.id] ? area[d.id].areaHa : 0, 2)}</td><td>${d.unstable ? '–' : (d.p >= 1 ? '+' : '') + fmt((d.p - 1) * 100, 0) + ' %'}</td><td>${fmt(dz[d.id], 0)}</td></tr>`).join('')}</tbody></table></div>
-    <p class="hint">Potentiel calculé sur ${n} carte(s). ${unstable ? 'Les zones dont le classement change d\'une année à l\'autre reçoivent la dose de référence.' : n < 2 ? 'Une seule carte : la stabilité entre années ne peut pas être évaluée.' : ''} Les doses sont reprises ci-dessous : vous pouvez les ajuster avant d'exporter.</p>`;
+  $('pcRes').innerHTML = `<div class="scroll"><table><thead><tr><th>${detail === 'fine' ? 'Niveau' : 'Zone'}</th><th>ha</th>${detail === 'fine' ? '' : '<th>Potentiel</th>'}<th>Dose (${esc(unit)})</th></tr></thead><tbody>${defs.map(d => `<tr><td><span class="sw" style="display:inline-block;vertical-align:-3px;background:rgb(${d.color})"></span> ${esc(d.name)}</td><td>${fmt(area[d.id] ? area[d.id].areaHa : 0, 2)}</td>${detail === 'fine' ? '' : `<td>${d.unstable ? '–' : (d.p >= 1 ? '+' : '') + fmt((d.p - 1) * 100, 0) + ' %'}</td>`}<td>${fmt(dz[d.id], 0)}</td></tr>`).join('')}</tbody></table></div>
+    <p class="hint">Potentiel calculé sur ${n} carte(s)${detail === 'fine' ? ', dose calculée tous les 10 m puis arrondie' : ''}. ${unstable ? 'Les endroits dont le classement change d\'une année à l\'autre reçoivent la dose de référence.' : n < 2 ? 'Une seule carte : la stabilité entre années ne peut pas être évaluée.' : ''} Les doses sont reprises ci-dessous : vous pouvez les ajuster avant d'exporter.</p>`;
   renderRx(); rxSummary();
   flash('Proposition de modulation prête.', 4000);
 };

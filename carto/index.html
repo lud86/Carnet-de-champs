@@ -254,17 +254,35 @@ th{font-weight:600;color:var(--mute)}
         <label class="chk"><input type="checkbox" id="pcRecent" checked> Donner plus de poids aux années récentes (−15 % par année d'ancienneté)</label>
         <div id="pcLayers"></div>
         <div class="row">
-          <div><label for="pcK">Zones de potentiel</label><select id="pcK"><option>2</option><option selected>3</option><option>4</option></select></div>
+          <div><label for="pcK">Détail de la carte</label><select id="pcK"><option value="fine" selected>Fin : dose tous les 10 m</option><option value="4">4 zones</option><option value="3">3 zones</option><option value="2">2 zones</option></select></div>
           <div><label for="pcStab">Zones instables</label><select id="pcStab"><option value="0.12">Isoler (écart entre années > 12 %)</option><option value="0.2">Isoler (écart > 20 %)</option><option value="0">Ne pas isoler</option></select></div>
         </div>
         <div id="pcSeed">
-          <div class="row">
-            <div><label for="pcDens" id="pcDensL">Densité de référence</label><input type="number" id="pcDens"></div>
-            <div><label for="pcSpread">Écart ± %</label><input type="number" id="pcSpread"></div>
-            <div><label for="pcPmg">PMG (g), pour une dose en kg/ha</label><input type="number" id="pcPmg" placeholder="facultatif"></div>
+          <label for="pcMethod">Méthode</label>
+          <select id="pcMethod"><option value="curve">Courbe densité selon le rendement attendu (fiche variété)</option><option value="pct">Écart en % autour d'une densité de référence</option></select>
+          <div id="pcCurve">
+            <p class="hint">Comme les cartes des semenciers : la densité suit le rendement attendu à chaque endroit (rendement moyen × potentiel). Saisissez deux points de la recommandation de votre variété ; entre les deux, la densité varie en ligne droite, et au-delà elle reste au minimum ou au maximum. Valeurs proposées : exemple à remplacer par la fiche de la variété.</p>
+            <div class="row">
+              <div><label for="pcYs">Rendement moyen attendu (q/ha)</label><input type="number" id="pcYs"></div>
+            </div>
+            <div class="row">
+              <div><label for="pcYlo">Potentiel faible : rendement (q/ha)</label><input type="number" id="pcYlo"></div>
+              <div><label for="pcDlo">densité (<span class="pcDensU">grains/ha</span>)</label><input type="number" id="pcDlo"></div>
+            </div>
+            <div class="row">
+              <div><label for="pcYhi">Potentiel fort : rendement (q/ha)</label><input type="number" id="pcYhi"></div>
+              <div><label for="pcDhi">densité (<span class="pcDensU">grains/ha</span>)</label><input type="number" id="pcDhi"></div>
+            </div>
           </div>
-          <label for="pcDir">Stratégie</label>
-          <select id="pcDir"><option value="-1">Compenser : plus de grains dans les zones faibles</option><option value="1">Valoriser : plus de grains dans les zones fortes</option></select>
+          <div id="pcPct" hidden>
+            <div class="row">
+              <div><label for="pcDens" id="pcDensL">Densité de référence</label><input type="number" id="pcDens"></div>
+              <div><label for="pcSpread">Écart ± %</label><input type="number" id="pcSpread"></div>
+            </div>
+            <label for="pcDir">Stratégie</label>
+            <select id="pcDir"><option value="-1">Compenser : plus de grains dans les zones faibles</option><option value="1">Valoriser : plus de grains dans les zones fortes</option></select>
+          </div>
+          <div class="row"><div><label for="pcPmg">PMG (g), pour une dose en kg/ha</label><input type="number" id="pcPmg" placeholder="facultatif"></div></div>
         </div>
         <div id="pcN" hidden>
           <div class="row">
