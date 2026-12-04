@@ -460,11 +460,11 @@ function projDef(epsg) {
   if (epsg >= 32701 && epsg <= 32760) return `+proj=utm +zone=${epsg - 32700} +south +datum=WGS84 +units=m +no_defs`;
   throw new Error('projection non gérée EPSG:' + epsg);
 }
-async function readWindow(href, toXY) {
+async function readWindow(href, toXY, gArg) {
   const tiff = await GeoTIFF.fromUrl(href, { allowFullFile: false });
   const img = await tiff.getImage();
   const [ox, oy] = img.getOrigin(), [rx, ry] = img.getResolution(), W = img.getWidth(), H = img.getHeight();
-  const g = S.g;
+  const g = gArg || S.g;
   const pts = [[g.west, g.north], [g.east, g.north], [g.east, g.south], [g.west, g.south]].map(c => toXY(c[0], c[1]));
   const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
   let x0 = Math.floor((Math.min(...xs) - ox) / rx) - 1, x1 = Math.ceil((Math.max(...xs) - ox) / rx) + 1;
@@ -673,19 +673,21 @@ function setBioWindow() { const [a, b] = bioWindow(bioCamp(), bioStage()); $('bi
 $('bioCamp').onchange = () => { ndoseState = null; setBioWindow(); renderBio(); showBio(); };
 $('bioStage').onchange = () => { setBioWindow(); renderBio(); showBio(); };
 $('bioIdx').onchange = async () => { const b = curBio(); if (b) { b.index = $('bioIdx').value; await DB.put('bio', b); } renderBio(); showBio(); };
+async function loadRefs() { try { const m = await DB.get('meta', 'refs'); S.refs = m ? m.list : []; } catch (e) { S.refs = []; } }
+async function saveRefs() { await DB.put('meta', { k: 'refs', list: S.refs }); }
 async function loadSamples() { try { const m = await DB.get('meta', 'samples'); S.samples = m ? m.list : []; } catch (e) { S.samples = []; } }
 async function saveSamples() { await DB.put('meta', { k: 'samples', list: S.samples }); }
 const curBio = () => S.field && (S.bio || []).find(b => b.camp === bioCamp() && b.stage === bioStage());
 
 // Lit les 10 bandes d'une image Sentinel-2 et calcule LAI, NDRE et NDVI sur la grille de la parcelle
-async function processBio(item) {
+async function processBio(item, gArg, mArg) {
   const A = item.assets, miss = S2B.filter(k => !A[k]);
   if (miss.length) throw new Error('bandes manquantes : ' + miss.join(', '));
   const epsg = epsgOf(item, A.red); if (!epsg) throw new Error('projection inconnue');
   const P = proj4('EPSG:4326', projDef(epsg)), toXY = (lon, lat) => P.forward([lon, lat]);
-  const ras = await Promise.all(S2B.map(k => readWindow(A[k].href, toXY)));
+  const g = gArg || S.g, m = mArg || S.mask;
+  const ras = await Promise.all(S2B.map(k => readWindow(A[k].href, toXY, g)));
   if (ras.some(r => !r)) return null;
-  const g = S.g, m = S.mask;
   const grids = ras.map((r, i) => C.sampleToGrid(r.data, r.info, g, m, toXY, S2B[i] === 'scl' ? undefined : 0));
   const sc = S2B.map(k => { const b = (A[k]['raster:bands'] || [])[0] || {}; return { s: b.scale ?? 1e-4, o: b.offset ?? (A.red['raster:bands'] === undefined && +(item.properties['s2:processing_baseline'] || 0) >= 4 && !item.properties['earthsearch:boa_offset_applied'] ? -0.1 : 0) }; });
   const pr = item.properties;
@@ -764,6 +766,14 @@ function bioPairs(camp, stage, index, crop, unit) {
     const x = C.gridAt(b[index], f.g, s.lon, s.lat);
     if (Number.isFinite(x)) out.push({ s, x });
   }
+  // références à l'échelle de la parcelle (Farmstar, autre outil) : moyenne de l'indice sur la parcelle
+  for (const r of S.refs || []) {
+    if (r.camp !== camp || r.stage !== stage || (r.crop || 'colza') !== crop || (r.unit || 'mv') !== unit || !r.fieldId) continue;
+    const b = r.fieldId === (S.field && S.field.id) ? (S.bio || []).find(x => x.camp === camp && x.stage === stage) : (S.bioAll || []).find(x => x.fieldId === r.fieldId && x.camp === camp && x.stage === stage);
+    if (!b || b.sceneId !== r.sceneId) continue;
+    const d = C.describe(b[index]);
+    if (d.n) out.push({ s: { kg: r.value, ref: r }, x: d.mean });
+  }
   return out;
 }
 function bioCal(camp, stage, index, crop, unit) {
@@ -829,8 +839,8 @@ function renderBio() {
   const list = S.samples.filter(s => s.camp === camp && s.stage === stage && sCrop(s) === crop && sUnit(s) === unit);
   $('sampleList').innerHTML = list.length ? `<table><thead><tr><th>Parcelle</th><th>${esc(U.short)}</th><th>${esc(IDX[idx].label)}</th><th>Calé</th><th></th></tr></thead><tbody>${list.map(s => { const p = pairs.find(q => q.s === s); const f = S.fields.find(x => x.id === s.fieldId); return `<tr><td>${esc(f ? f.name : '?')}</td><td>${fmt(s.kg, U.d)}</td><td>${p ? fmt(p.x, IDX[idx].d) : '–'}</td><td>${cal && p ? fmt(cal.a + cal.b * p.x, U.d) : '–'}</td><td><button class="btn small danger" data-del="${esc(s.id)}" aria-label="Supprimer">✕</button></td></tr>`; }).join('')}</tbody></table>` : '<p class="hint">Aucune pesée pour ce stade et cette campagne.</p>';
   $('bioCal').innerHTML = cal
-    ? `<div class="kpi"><div><b>${cal.n}</b><span>pesées utilisées</span></div><div><b>${fmt(cal.r2, 2)}</b><span>R²</span></div><div><b>± ${fmt(cal.rmse, 2)}</b><span>erreur moyenne (${esc(U.short)})</span></div></div><p class="hint">${unit === 'n' ? 'Azote absorbé' : 'Biomasse'} (${esc(U.short)}) = ${fmt(cal.a, 3)} + ${fmt(cal.b, 3)} × ${esc(IDX[idx].label)}.${cal.r2 < 0.5 ? ' <b class="neg">Relation faible : ajoutez des pesées dans des zones contrastées ou essayez un autre indice.</b>' : ''}</p>`
-    : `<p class="hint">Il faut au moins 3 pesées sur des parcelles qui ont une image pour ce stade (${pairs.length} pour l'instant). En attendant, la carte montre l'indice brut : il donne déjà les zones relatives.</p>`;
+    ? `<div class="kpi"><div><b>${cal.n}</b><span>pesées et références</span></div><div><b>${fmt(cal.r2, 2)}</b><span>R²</span></div><div><b>± ${fmt(cal.rmse, 2)}</b><span>erreur moyenne (${esc(U.short)})</span></div></div><p class="hint">${unit === 'n' ? 'Azote absorbé' : 'Biomasse'} (${esc(U.short)}) = ${fmt(cal.a, 3)} + ${fmt(cal.b, 3)} × ${esc(IDX[idx].label)}.${cal.r2 < 0.5 ? ' <b class="neg">Relation faible : ajoutez des pesées dans des zones contrastées ou essayez un autre indice.</b>' : ''}</p>`
+    : `<p class="hint">Il faut au moins 3 pesées ou références sur des parcelles qui ont une image pour ce stade (${pairs.length} pour l'instant). En attendant, la carte montre l'indice brut : il donne déjà les zones relatives.</p>`;
   if (b && cal && !BC.spring) {
     const d = C.describe(bioGrid(b, cal)), dn = C.describe(nGrid(b, cal)), ha = S.g.cell * S.g.cell / 10000 * dn.n;
     $('bioRes').innerHTML = `<h2>Azote absorbé</h2><div class="kpi"><div><b>${fmt(dn.mean, 0)}</b><span>kg N/ha absorbés en moyenne</span></div><div><b>${fmt(dn.p5, 0)}–${fmt(dn.p95, 0)}</b><span>plage (5–95 %)</span></div><div><b>${fmt(dn.mean * ha, 0)}</b><span>kg N dans la parcelle</span></div></div>
@@ -839,10 +849,111 @@ function renderBio() {
       <p class="hint">Méthode : ${esc(nMethod(crop, unit, stage))}.${unit === 'ms' ? ' La teneur critique est celle d\'une culture bien nourrie : en cas de carence, l\'azote réel est plus bas.' : ''} Les deux cartes sont aussi dans l'onglet Zones.</p>`;
     if ($('bioView')) { $('bioView').value = S.bioView === 'n' ? 'n' : 'bio'; $('bioView').onchange = e => { S.bioView = e.target.value; showBio(); }; }
   } else $('bioRes').innerHTML = '';
+  renderRefs();
   renderBioSum();
   renderSampleLayer();
   renderNdose();
 }
+
+// ---------- références externes (Farmstar…) : moyenne par parcelle à une date d'image ----------
+const normName = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
+function guessField(name, ha) {
+  const n = normName(name); if (!n) return null;
+  const same = S.fields.filter(x => normName(x.name) === n);
+  if (same.length === 1 || (same.length && !Number.isFinite(ha))) return same[0].id;
+  if (same.length) return same.slice().sort((p, q) => Math.abs(C.polygonAreaHa(p.rings) - ha) - Math.abs(C.polygonAreaHa(q.rings) - ha))[0].id;
+  const tk = n.split(' ').filter(w => w.length > 1); let best = null, bs = 0;
+  for (const x of S.fields) {
+    const xt = normName(x.name).split(' ').filter(w => w.length > 1); if (!xt.length) continue;
+    const common = tk.filter(w => xt.includes(w)).length, sc = common / Math.max(tk.length, xt.length);
+    if (sc > bs) { bs = sc; best = x.id; }
+  }
+  return bs >= 0.5 ? best : null;
+}
+function parseDay(t) {
+  t = String(t || '').trim(); let m = t.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})/);
+  if (m) return `${m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  m = t.match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? m[0] : null;
+}
+$('inRefs').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  try {
+    const lines = (await f.text()).replace(/^\ufeff/, '').split(/\r?\n/).filter(l => l.trim());
+    const sep = (lines[0].match(/;/g) || []).length >= (lines[0].match(/,/g) || []).length ? ';' : ',';
+    const head = lines[0].split(sep).map(h => normName(h));
+    const col = re => head.findIndex(h => re.test(h));
+    const cN = col(/^(PARCELLE|NOM|CHAMP)/), cS = col(/^STADE/), cD = col(/^DATE/), cV = col(/^(BIOMASSE|VALEUR|KG)/), cC = col(/^CULTURE/), cU = col(/^UNITE/), cK = col(/^(CODE|ID)/), cH = col(/^(SURFACE|HA)/);
+    if (cN < 0 || cS < 0 || cD < 0 || cV < 0) throw new Error('colonnes attendues : parcelle, stade, date, biomasse');
+    let n = 0;
+    for (const l of lines.slice(1)) {
+      const c = l.split(sep), day = parseDay(c[cD]), v = parseFloat(String(c[cV]).replace(',', '.'));
+      const st = /^S|SORT/i.test(normName(c[cS])) ? 'SH' : /^E|ENTR/i.test(normName(c[cS])) ? 'EH' : null;
+      if (!day || !st || !Number.isFinite(v)) continue;
+      const y = +day.slice(0, 4), mo = +day.slice(5, 7), camp = mo >= 8 ? y + 1 : y;
+      const crop = cC >= 0 && BCROP[String(c[cC]).trim().toLowerCase()] ? String(c[cC]).trim().toLowerCase() : 'colza';
+      const unit = cU >= 0 && BUNIT[String(c[cU]).trim().toLowerCase()] ? String(c[cU]).trim().toLowerCase() : 'mv';
+      const name = c[cN].trim(), code = cK >= 0 ? String(c[cK]).trim() : '', id = `r|${code || normName(name)}|${camp}|${st}`;
+      const ha = cH >= 0 ? parseFloat(String(c[cH]).replace(',', '.')) : NaN;
+      const prev0 = (S.refs || []).find(r => r.id === id && r.fieldId);
+      S.refs = (S.refs || []).filter(r => r.id !== id);
+      const prev = prev0 || (S.refs || []).find(r => r.code && r.code === code && r.fieldId);
+      S.refs.push({ id, name, code, ha: Number.isFinite(ha) ? ha : null, fieldId: prev ? prev.fieldId : guessField(name, ha), camp, stage: st, date: day, crop, unit, value: v, src: f.name }); n++;
+    }
+    await saveRefs(); renderBio();
+    const nm = S.refs.filter(r => !r.fieldId).length;
+    flash(`${n} référence(s) importée(s).${nm ? ` ${nm} à rattacher à une parcelle dans le tableau.` : ''} Lancez ensuite le calcul des images.`, 7000);
+  } catch (err) { flash('Références : ' + err.message, 8000); }
+};
+function renderRefs() {
+  const camp = bioCamp(), stage = bioStage(), crop = bioCrop(), unit = bioUnit();
+  const list = (S.refs || []).filter(r => r.camp === camp && r.stage === stage && (r.crop || 'colza') === crop && (r.unit || 'mv') === unit);
+  $('btnRefRun').disabled = !list.some(r => r.fieldId);
+  if (!list.length) { $('refList').innerHTML = (S.refs || []).length ? '<p class="hint">Pas de référence pour cette culture, ce stade et cette campagne.</p>' : ''; return; }
+  const opts = id => `<option value="">— à rattacher —</option>` + S.fields.map(f => `<option value="${esc(f.id)}" ${f.id === id ? 'selected' : ''}>${esc(f.name)}</option>`).join('');
+  const idx = $('bioIdx').value, U = BUNIT[unit];
+  $('refList').innerHTML = `<table><thead><tr><th>Référence</th><th>Parcelle</th><th>Image</th><th>${esc(U.short)}</th><th>${esc(IDX[idx].label)}</th><th></th></tr></thead><tbody>${list.map(r => {
+    const b = r.fieldId ? (S.bioAll || []).find(x => x.fieldId === r.fieldId && x.camp === camp && x.stage === stage) : null;
+    const ok = b && b.sceneId === r.sceneId, d = ok ? C.describe(b[idx]) : null;
+    return `<tr><td>${esc(r.name)}${r.ha ? `<br><small>${fmt(r.ha, 2)} ha</small>` : ''}</td><td><select data-refield="${esc(r.id)}" style="min-height:34px;font-size:13px;min-width:130px;max-width:170px">${opts(r.fieldId)}</select></td><td>${frDate(r.date)}${ok && r.imgDate && r.imgDate.slice(0, 10) !== r.date ? `<br><small>S2 ${frDate(r.imgDate)}</small>` : ''}</td><td>${fmt(r.value, U.d)}</td><td>${d && d.n ? fmt(d.mean, IDX[idx].d) : '–'}</td><td><button class="btn small danger" data-refdel="${esc(r.id)}" aria-label="Supprimer">✕</button></td></tr>`;
+  }).join('')}</tbody></table>`;
+}
+$('refList').onchange = async e => {
+  const id = e.target.dataset.refield; if (!id) return;
+  const r = S.refs.find(x => x.id === id); if (r) { r.fieldId = e.target.value || null; r.sceneId = null; await saveRefs(); renderBio(); }
+};
+$('refList').onclick = async e => {
+  const id = e.target.dataset.refdel; if (!id) return;
+  S.refs = S.refs.filter(r => r.id !== id); await saveRefs(); renderBio(); showBio();
+};
+// pour chaque référence : image Sentinel-2 dégagée la plus proche de sa date (± 3 jours) sur sa parcelle
+$('btnRefRun').onclick = async () => {
+  const camp = bioCamp(), stage = bioStage(), crop = bioCrop(), unit = bioUnit();
+  const list = (S.refs || []).filter(r => r.fieldId && r.camp === camp && r.stage === stage && (r.crop || 'colza') === crop && (r.unit || 'mv') === unit);
+  const btn = $('btnRefRun'); btn.disabled = true; let ok = 0, i = 0; const miss = [];
+  for (const r of list) {
+    i++; status(`Images des références… ${i}/${list.length}`, i / list.length);
+    const fl = S.fields.find(f => f.id === r.fieldId); if (!fl) continue;
+    try {
+      const g = fl.g, m = C.gridMask(g, fl.rings), bb = C.bboxOf(fl.rings), t0 = Date.parse(r.date);
+      const a = new Date(t0 - 3 * 864e5).toISOString().slice(0, 10), b2 = new Date(t0 + 3 * 864e5).toISOString().slice(0, 10);
+      const items = (await stacSearch(SRC.S2, bb, null, 95, `${a}T00:00:00Z/${b2}T23:59:59Z`)).filter(it => footprintContains(it, bb))
+        .sort((p, q) => Math.abs(Date.parse(p.properties.datetime) - t0) - Math.abs(Date.parse(q.properties.datetime) - t0) || p.properties['eo:cloud_cover'] - q.properties['eo:cloud_cover']);
+      let done = false;
+      for (const it of items) {
+        const res = await processBio(it, g, m); if (!res || res.valid < 0.8) continue;
+        const old = (S.bioAll || []).find(x => x.fieldId === fl.id && x.camp === camp && x.stage === stage);
+        const rec = { key: `${fl.id}|${camp}|${stage}`, fieldId: fl.id, camp, stage, sceneId: it.id, date: it.properties.datetime, valid: res.valid, index: (old && old.index) || 'lai', crop, lai: res.lai, ndre: res.ndre, ndvi: res.ndvi };
+        await DB.put('bio', rec);
+        if (S.field && S.field.id === fl.id) S.bio = (S.bio || []).filter(x => x.key !== rec.key).concat(rec);
+        r.sceneId = it.id; r.imgDate = it.properties.datetime; ok++; done = true; break;
+      }
+      if (!done) miss.push(r.name);
+    } catch (err) { console.warn(err); miss.push(r.name); }
+  }
+  await saveRefs(); await refreshBioAll(); status(''); btn.disabled = false;
+  renderBio(); showBio(); renderZones();
+  flash(`${ok} parcelle(s) de référence calculée(s).${miss.length ? ` Pas d'image dégagée à la date pour : ${miss.join(', ')}.` : ''}`, 9000);
+};
 
 // céréales : valeur de référence sans pesée, selon le nombre de talles primaires
 async function renderTalles() {
@@ -1784,7 +1895,7 @@ $('btnCopyToken').onclick = async () => {
   srvLoadIndex();
   try { await DB.open(); } catch (e) { flash('Stockage local indisponible dans ce navigateur.', 10000); return; }
   try { const m = await DB.get('meta', 'carnet'); if (m) { CARNET.data = m.data; CARNET.when = new Date(m.when); } } catch (e) {}
-  await loadSamples(); await refreshBioAll();
+  await loadSamples(); await loadRefs(); await refreshBioAll();
   await loadFields();
   refreshAll(); renderCarnet();
   if (carnetCfg()) await syncCarnet(true);

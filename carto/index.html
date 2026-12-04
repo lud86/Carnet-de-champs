@@ -192,6 +192,13 @@ th{font-weight:600;color:var(--mute)}
           <span class="btn ghost file">Importer un CSV<input type="file" id="inSamples" accept=".csv,.txt"></span>
         </div>
         <div class="scroll" id="sampleList"></div>
+        <h2>Références d'un autre outil</h2>
+        <p class="hint">Biomasse moyenne par parcelle donnée par Farmstar ou un autre service, avec la date de l'image satellite. Fichier CSV avec les colonnes parcelle, stade (EH ou SH), date, biomasse (kg/m² vert). La plateforme calcule ses propres images aux mêmes dates puis se cale sur ces moyennes.</p>
+        <div class="row">
+          <span class="btn ghost file">Importer des références<input type="file" id="inRefs" accept=".csv,.txt"></span>
+          <button class="btn" id="btnRefRun">Calculer les images des références</button>
+        </div>
+        <div class="scroll" id="refList"></div>
         <h2>Calage</h2>
         <div id="bioCal"></div>
         <div id="bioRes"></div>
