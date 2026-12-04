@@ -412,7 +412,9 @@ $('inRestore').onchange = async e => {
 // ---------- Satellites ----------
 const SRC = {
   S2: { label: 'Sentinel-2', search: 'https://earth-search.aws.element84.com/v1/search', collection: 'sentinel-2-l2a', red: 'red', nir: 'nir', qa: 'scl', scale: 1e-4, offset: 0,
-    valid: v => v === 4 || v === 5 || v === 6, sat: it => (it.properties.platform || '').includes('2b') ? 'S2B' : (it.properties.platform || '').includes('2c') ? 'S2C' : 'S2A' },
+    // 4 végétation, 5 sol nu, 6 eau ; 2 (zone sombre) et 7 (non classé), fréquents l'hiver sous soleil bas,
+    // ne sont gardés que si la végétation est franche (voir maybe)
+    valid: v => v === 4 || v === 5 || v === 6, maybe: v => v === 2 || v === 7, sat: it => (it.properties.platform || '').includes('2b') ? 'S2B' : (it.properties.platform || '').includes('2c') ? 'S2C' : 'S2A' },
   L: { label: 'Landsat', search: 'https://planetarycomputer.microsoft.com/api/stac/v1/search', collection: 'landsat-c2-l2', red: 'red', nir: 'nir08', qa: 'qa_pixel', scale: 2.75e-5, offset: -0.2,
     valid: v => v !== 0 && (v & 63) === 0, sat: it => (it.properties.platform || '').includes('9') ? 'L9' : 'L8', token: 'https://planetarycomputer.microsoft.com/api/sas/v1/token/landsat-c2-l2' }
 };
@@ -493,14 +495,16 @@ async function processItem(item, srcKey) {
   let inField = 0, ok = 0, sum = 0;
   for (let k = 0; k < nd.length; k++) {
     if (!m[k]) continue; inField++;
-    if (!src.valid(gq[k])) continue;
+    const q = gq[k], sure = src.valid(q), maybe = !sure && src.maybe && src.maybe(q);
+    if (!sure && !maybe) continue;
     const R = gr[k] * br.s + br.o, N = gn[k] * bn.s + bn.o;
     if (!(R + N > 0)) continue;
     const v = (N - R) / (N + R);
     if (v < -1 || v > 1) continue;
+    if (maybe && !(v > 0.35 && R < 0.1 && N > 0.15)) continue;
     nd[k] = v; ok++; sum += v;
   }
-  return { key: S.field.id + '|' + item.id, fieldId: S.field.id, id: item.id, sat: src.sat(item), src: srcKey, date: item.properties.datetime, cloud: item.properties['eo:cloud_cover'], valid: inField ? ok / inField : 0, mean: ok ? sum / ok : NaN, grid: nd };
+  return { v: 2, key: S.field.id + '|' + item.id, fieldId: S.field.id, id: item.id, sat: src.sat(item), src: srcKey, date: item.properties.datetime, cloud: item.properties['eo:cloud_cover'], valid: inField ? ok / inField : 0, mean: ok ? sum / ok : NaN, grid: nd };
 }
 $('btnSat').onclick = async () => {
   if (!S.field) return;
@@ -699,13 +703,13 @@ async function processBio(item, gArg, mArg) {
   let inF = 0, ok = 0;
   for (let k = 0; k < n; k++) {
     if (!m[k]) continue; inF++;
-    const q = grids[9][k]; if (!(q === 4 || q === 5 || q === 7)) continue;
+    const q = grids[9][k]; if (!(q === 4 || q === 5 || q === 7 || q === 2)) continue;
     const r = i => grids[i][k] * sc[i].s + sc[i].o;
     const b = [r(0), r(1), r(2), r(3), r(4), r(5), r(6), r(7)];
     if (b.some(v => !Number.isFinite(v))) continue;
     const b08 = r(8);
     // classe 7 (« non classé », fréquente l'hiver) : gardée seulement si la végétation est franche (les nuages ont un NDVI bas)
-    if (q === 7 && !((b08 - b[1]) / (b08 + b[1]) > 0.3 && b[0] < 0.15)) continue;
+    if ((q === 7 || q === 2) && !((b08 - b[1]) / (b08 + b[1]) > 0.35 && b[1] < 0.1 && b08 > 0.15 && b[0] < 0.15)) continue;
     ndvi[k] = (b08 - b[1]) / (b08 + b[1]);
     ndre[k] = (b[5] - b[2]) / (b[5] + b[2]);
     lai[k] = Math.max(0, C.laiS2(b, viewZen, sunZen, sunAz, viewAz));
@@ -728,8 +732,8 @@ $('btnBio').onclick = async () => {
     let i = 0; const res = [];
     for (const it of cand) {
       i++; status(`Nuages sur la parcelle… ${i}/${cand.length}`, i / cand.length);
-      let sc = S.scenes.find(s => s.id === it.id);
-      if (!sc) { try { sc = await processItem(it, 'S2'); if (sc) { await DB.put('scenes', sc); S.scenes.push(sc); } } catch (e) { console.warn(e); } }
+      let sc = S.scenes.find(s => s.id === it.id && s.v === 2);
+      if (!sc) { try { sc = await processItem(it, 'S2'); if (sc) { await DB.put('scenes', sc); S.scenes = S.scenes.filter(x => x.key !== sc.key).concat(sc); } } catch (e) { console.warn(e); } }
       if (sc) res.push({ it, valid: sc.valid });
     }
     S.scenes.sort((p, q) => p.date.localeCompare(q.date));
