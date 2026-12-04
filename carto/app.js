@@ -941,7 +941,7 @@ $('btnRefRun').onclick = async () => {
     const fl = S.fields.find(f => f.id === r.fieldId); if (!fl) continue;
     try {
       const g = fl.g, m = C.gridMask(g, fl.rings), bb = C.bboxOf(fl.rings), t0 = Date.parse(r.date);
-      const a = new Date(t0 - 5 * 864e5).toISOString().slice(0, 10), b2 = new Date(t0 + 5 * 864e5).toISOString().slice(0, 10);
+      const a = new Date(t0 - 10 * 864e5).toISOString().slice(0, 10), b2 = new Date(t0 + 10 * 864e5).toISOString().slice(0, 10);
       const items = (await stacSearch(SRC.S2, bb, null, 95, `${a}T00:00:00Z/${b2}T23:59:59Z`)).filter(it => footprintContains(it, bb))
         .sort((p, q) => Math.abs(Date.parse(p.properties.datetime) - t0) - Math.abs(Date.parse(q.properties.datetime) - t0) || p.properties['eo:cloud_cover'] - q.properties['eo:cloud_cover']);
       // la date de la référence d'abord ; si la parcelle y est trop nuageuse, la plus dégagée des dates voisines
@@ -949,11 +949,11 @@ $('btnRefRun').onclick = async () => {
       for (const it of items) {
         const res = await processBio(it, g, m); if (!res) continue;
         const dd = Math.abs(Date.parse(it.properties.datetime) - t0) / 864e5;
-        if (!best || res.valid - 0.05 * dd > best.score) best = { it, res, score: res.valid - 0.05 * dd };
+        if (!best || res.valid - 0.03 * dd > best.score) best = { it, res, score: res.valid - 0.03 * dd };
         if (dd < 1 && res.valid >= 0.6) break;
       }
       let done = false;
-      if (best && best.res.valid >= 0.4) {
+      if (best && best.res.valid >= 0.3) {
         const it = best.it, res = best.res;
         const old = (S.bioAll || []).find(x => x.fieldId === fl.id && x.camp === camp && x.stage === stage);
         const rec = { key: `${fl.id}|${camp}|${stage}`, fieldId: fl.id, camp, stage, sceneId: it.id, date: it.properties.datetime, valid: res.valid, index: (old && old.index) || 'lai', crop, lai: res.lai, ndre: res.ndre, ndvi: res.ndvi };
@@ -966,7 +966,7 @@ $('btnRefRun').onclick = async () => {
   }
   await saveRefs(); await refreshBioAll(); status(''); btn.disabled = false;
   renderBio(); showBio(); renderZones();
-  flash(`${ok} parcelle(s) de référence calculée(s).${miss.length ? ` Pas d'image assez dégagée (± 5 jours) pour : ${miss.join(', ')}.` : ''}`, 9000);
+  flash(`${ok} parcelle(s) de référence calculée(s).${miss.length ? ` Pas d'image assez dégagée (± 10 jours) pour : ${miss.join(', ')}.` : ''}`, 9000);
 };
 
 // céréales : valeur de référence sans pesée, selon le nombre de talles primaires
