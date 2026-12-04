@@ -723,7 +723,7 @@ $('btnBio').onclick = async () => {
   try {
     const b = C.bboxOf(S.field.rings), from = $('bioFrom').value, to = $('bioTo').value;
     status(`Recherche des images Sentinel-2 du ${frDate(from)} au ${frDate(to)}…`);
-    const items = (await stacSearch(SRC.S2, b, null, 80, `${from}T00:00:00Z/${to}T23:59:59Z`)).filter(it => footprintContains(it, b));
+    const items = (await stacSearch(SRC.S2, b, null, 100, `${from}T00:00:00Z/${to}T23:59:59Z`)).filter(it => footprintContains(it, b));
     const best = new Map();
     for (const it of items) { const k = it.properties.datetime.slice(0, 10); if (!best.has(k) || it.properties['eo:cloud_cover'] < best.get(k).properties['eo:cloud_cover']) best.set(k, it); }
     const cand = [...best.values()].sort((p, q) => p.properties.datetime.localeCompare(q.properties.datetime));
@@ -741,7 +741,7 @@ $('btnBio').onclick = async () => {
     // meilleure image : la plus récente avec au moins 90 % de la parcelle visible, sinon la plus dégagée
     const clear = res.filter(r => r.valid >= 0.9);
     const pick = clear.length ? clear[clear.length - 1] : res.slice().sort((p, q) => q.valid - p.valid)[0];
-    if (!pick || pick.valid < 0.5) throw new Error('pas d\'image assez dégagée sur la parcelle pendant cette période');
+    if (!pick || pick.valid < 0.3) throw new Error('pas d\'image assez dégagée sur la parcelle pendant cette période');
     await computeBio(pick.it);
   } catch (err) { status(''); flash('Biomasse : ' + err.message, 8000); }
   btn.disabled = false; renderBio(); renderSat();
@@ -835,7 +835,7 @@ function renderBio() {
   $('bioUnitHint').textContent = `${U.hint} Faites-les à quelques jours de l'image : elles servent à toutes les parcelles de ${BC.label.toLowerCase()} du même stade et de la même campagne. Visez des zones faibles, moyennes et fortes. Azote absorbé = ${nMethod(crop, unit, stage)}.`;
   if (BC.cereal) renderTalles();
   const cl = S.bioCand && S.bioCand.key === `${camp}|${stage}` ? S.bioCand.list : null;
-  $('bioCandList').innerHTML = cl ? cl.map(c => `<button class="btn small ${b && b.sceneId === c.it.id ? '' : 'ghost'}" data-item="${esc(c.it.id)}" ${c.valid < 0.5 ? 'disabled' : ''} title="${Math.round(c.valid * 100)} % de la parcelle visible">${esc(frDate(c.it.properties.datetime))} · ${Math.round(c.valid * 100)} %</button>`).join(' ') : '';
+  $('bioCandList').innerHTML = cl ? cl.map(c => `<button class="btn small ${b && b.sceneId === c.it.id ? '' : 'ghost'}" data-item="${esc(c.it.id)}" ${c.valid < 0.2 ? 'disabled' : ''} title="${Math.round(c.valid * 100)} % de la parcelle visible">${esc(frDate(c.it.properties.datetime))} · ${Math.round(c.valid * 100)} %</button>`).join(' ') : '';
   if (b) {
     const d = C.describe(b[idx]);
     $('bioInfo').innerHTML = `<div class="kpi"><div><b>${frDate(b.date)}</b><span>image Sentinel-2 · ${Math.round(b.valid * 100)} % visible</span></div><div><b>${fmt(d.mean, IDX[idx].d)}</b><span>${IDX[idx].label} moyen</span></div><div><b>${fmt(d.p5, IDX[idx].d)}–${fmt(d.p95, IDX[idx].d)}</b><span>plage (5–95 %)</span></div></div>`;
