@@ -699,11 +699,13 @@ async function processBio(item, gArg, mArg) {
   let inF = 0, ok = 0;
   for (let k = 0; k < n; k++) {
     if (!m[k]) continue; inF++;
-    const q = grids[9][k]; if (!(q === 4 || q === 5)) continue;
+    const q = grids[9][k]; if (!(q === 4 || q === 5 || q === 7)) continue;
     const r = i => grids[i][k] * sc[i].s + sc[i].o;
     const b = [r(0), r(1), r(2), r(3), r(4), r(5), r(6), r(7)];
     if (b.some(v => !Number.isFinite(v))) continue;
     const b08 = r(8);
+    // classe 7 (« non classé », fréquente l'hiver) : gardée seulement si la végétation est franche (les nuages ont un NDVI bas)
+    if (q === 7 && !((b08 - b[1]) / (b08 + b[1]) > 0.3 && b[0] < 0.15)) continue;
     ndvi[k] = (b08 - b[1]) / (b08 + b[1]);
     ndre[k] = (b[5] - b[2]) / (b[5] + b[2]);
     lai[k] = Math.max(0, C.laiS2(b, viewZen, sunZen, sunAz, viewAz));
@@ -914,7 +916,7 @@ function renderRefs() {
   $('refList').innerHTML = `<table><thead><tr><th>Référence</th><th>Parcelle</th><th>Image</th><th>${esc(U.short)}</th><th>${esc(IDX[idx].label)}</th><th></th></tr></thead><tbody>${list.map(r => {
     const b = r.fieldId ? (S.bioAll || []).find(x => x.fieldId === r.fieldId && x.camp === camp && x.stage === stage) : null;
     const ok = b && b.sceneId === r.sceneId, d = ok ? C.describe(b[idx]) : null;
-    return `<tr><td>${esc(r.name)}${r.ha ? `<br><small>${fmt(r.ha, 2)} ha</small>` : ''}</td><td><select data-refield="${esc(r.id)}" style="min-height:34px;font-size:13px;min-width:130px;max-width:170px">${opts(r.fieldId)}</select></td><td>${frDate(r.date)}${ok && r.imgDate && r.imgDate.slice(0, 10) !== r.date ? `<br><small>S2 ${frDate(r.imgDate)}</small>` : ''}</td><td>${fmt(r.value, U.d)}</td><td>${d && d.n ? fmt(d.mean, IDX[idx].d) : '–'}</td><td><button class="btn small danger" data-refdel="${esc(r.id)}" aria-label="Supprimer">✕</button></td></tr>`;
+    return `<tr><td>${esc(r.name)}${r.ha ? `<br><small>${fmt(r.ha, 2)} ha</small>` : ''}</td><td><select data-refield="${esc(r.id)}" style="min-height:34px;font-size:13px;min-width:130px;max-width:170px">${opts(r.fieldId)}</select></td><td>${frDate(r.date)}${ok && r.imgDate ? `<br><small>${r.imgDate.slice(0, 10) !== r.date ? 'S2 ' + frDate(r.imgDate) + ' · ' : ''}${Math.round((r.valid || b.valid) * 100)} % visible</small>` : ''}</td><td>${fmt(r.value, U.d)}</td><td>${d && d.n ? fmt(d.mean, IDX[idx].d) : '–'}</td><td><button class="btn small danger" data-refdel="${esc(r.id)}" aria-label="Supprimer">✕</button></td></tr>`;
   }).join('')}</tbody></table>`;
 }
 $('refList').onchange = async e => {
@@ -935,24 +937,32 @@ $('btnRefRun').onclick = async () => {
     const fl = S.fields.find(f => f.id === r.fieldId); if (!fl) continue;
     try {
       const g = fl.g, m = C.gridMask(g, fl.rings), bb = C.bboxOf(fl.rings), t0 = Date.parse(r.date);
-      const a = new Date(t0 - 3 * 864e5).toISOString().slice(0, 10), b2 = new Date(t0 + 3 * 864e5).toISOString().slice(0, 10);
+      const a = new Date(t0 - 5 * 864e5).toISOString().slice(0, 10), b2 = new Date(t0 + 5 * 864e5).toISOString().slice(0, 10);
       const items = (await stacSearch(SRC.S2, bb, null, 95, `${a}T00:00:00Z/${b2}T23:59:59Z`)).filter(it => footprintContains(it, bb))
         .sort((p, q) => Math.abs(Date.parse(p.properties.datetime) - t0) - Math.abs(Date.parse(q.properties.datetime) - t0) || p.properties['eo:cloud_cover'] - q.properties['eo:cloud_cover']);
-      let done = false;
+      // la date de la référence d'abord ; si la parcelle y est trop nuageuse, la plus dégagée des dates voisines
+      let best = null;
       for (const it of items) {
-        const res = await processBio(it, g, m); if (!res || res.valid < 0.8) continue;
+        const res = await processBio(it, g, m); if (!res) continue;
+        const dd = Math.abs(Date.parse(it.properties.datetime) - t0) / 864e5;
+        if (!best || res.valid - 0.05 * dd > best.score) best = { it, res, score: res.valid - 0.05 * dd };
+        if (dd < 1 && res.valid >= 0.6) break;
+      }
+      let done = false;
+      if (best && best.res.valid >= 0.4) {
+        const it = best.it, res = best.res;
         const old = (S.bioAll || []).find(x => x.fieldId === fl.id && x.camp === camp && x.stage === stage);
         const rec = { key: `${fl.id}|${camp}|${stage}`, fieldId: fl.id, camp, stage, sceneId: it.id, date: it.properties.datetime, valid: res.valid, index: (old && old.index) || 'lai', crop, lai: res.lai, ndre: res.ndre, ndvi: res.ndvi };
         await DB.put('bio', rec);
         if (S.field && S.field.id === fl.id) S.bio = (S.bio || []).filter(x => x.key !== rec.key).concat(rec);
-        r.sceneId = it.id; r.imgDate = it.properties.datetime; ok++; done = true; break;
+        r.sceneId = it.id; r.imgDate = it.properties.datetime; r.valid = res.valid; ok++; done = true;
       }
-      if (!done) miss.push(r.name);
+      if (!done) miss.push(`${r.name}${best ? ` (${Math.round(best.res.valid * 100)} % visible au mieux)` : ' (aucune image)'}`);
     } catch (err) { console.warn(err); miss.push(r.name); }
   }
   await saveRefs(); await refreshBioAll(); status(''); btn.disabled = false;
   renderBio(); showBio(); renderZones();
-  flash(`${ok} parcelle(s) de référence calculée(s).${miss.length ? ` Pas d'image dégagée à la date pour : ${miss.join(', ')}.` : ''}`, 9000);
+  flash(`${ok} parcelle(s) de référence calculée(s).${miss.length ? ` Pas d'image assez dégagée (± 5 jours) pour : ${miss.join(', ')}.` : ''}`, 9000);
 };
 
 // céréales : valeur de référence sans pesée, selon le nombre de talles primaires
