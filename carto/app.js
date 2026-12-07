@@ -744,13 +744,16 @@ $('btnBio').onclick = async () => {
       i++; status(`Nuages sur la parcelle… ${i}/${cand.length}`, i / cand.length);
       let sc = S.scenes.find(s => s.id === it.id && s.v === 3);
       if (!sc) { try { sc = await processItem(it, 'S2'); if (sc) { await DB.put('scenes', sc); S.scenes = S.scenes.filter(x => x.key !== sc.key).concat(sc); } } catch (e) { console.warn(e); } }
-      if (sc) res.push({ it, valid: sc.valid });
+      if (sc) res.push({ it, valid: sc.valid, ndvi: sc.mean });
     }
     S.scenes.sort((p, q) => p.date.localeCompare(q.date));
     S.bioCand = { key: `${bioCamp()}|${bioStage()}`, list: res };
-    // meilleure image : la plus récente avec au moins 90 % de la parcelle visible, sinon la plus dégagée
-    const clear = res.filter(r => r.valid >= 0.9);
-    const pick = clear.length ? clear[clear.length - 1] : res.slice().sort((p, q) => q.valid - p.valid)[0];
+    // meilleure image : la plus récente avec au moins 90 % de la parcelle visible, sinon la plus dégagée ;
+    // les images voilées (brume, nuage fin non détecté) se trahissent par un NDVI bien plus bas que celui des autres dates
+    const top = Math.max(0, ...res.filter(r => r.valid >= 0.3 && Number.isFinite(r.ndvi)).map(r => r.ndvi));
+    const notVeiled = r => !(top > 0.5 && Number.isFinite(r.ndvi) && r.ndvi < 0.7 * top);
+    const clear = res.filter(r => r.valid >= 0.9 && notVeiled(r));
+    const pick = clear.length ? clear[clear.length - 1] : res.filter(notVeiled).sort((p, q) => q.valid - p.valid)[0];
     if (!pick || pick.valid < 0.3) throw new Error('pas d\'image assez dégagée sur la parcelle pendant cette période');
     await computeBio(pick.it);
   } catch (err) { status(''); flash('Biomasse : ' + err.message, 8000); }
@@ -973,11 +976,12 @@ $('btnRefRun').onclick = async () => {
       for (const it of items) {
         const res = await processBio(it, g, m); if (!res) continue;
         const dd = Math.abs(Date.parse(it.properties.datetime) - t0) / 864e5;
-        if (!best || res.valid - 0.03 * dd > best.score) best = { it, res, score: res.valid - 0.03 * dd };
-        if (dd < 1 && res.valid >= 0.6) break;
+        // brume ou nuage fin non détecté : NDVI anormalement bas → la plus verte des dates dégagées est préférée
+        const nd = C.describe(res.ndvi).mean || 0, sc = res.valid - 0.03 * dd + nd;
+        if (res.valid >= 0.3 && (!best || sc > best.score)) best = { it, res, score: sc, nd };
       }
       let done = false;
-      if (best && best.res.valid >= 0.3) {
+      if (best) {
         const it = best.it, res = best.res;
         const old = (S.bioAll || []).find(x => x.fieldId === fl.id && x.camp === camp && x.stage === stage);
         const rec = { key: `${fl.id}|${camp}|${stage}`, fieldId: fl.id, camp, stage, v: 3, sceneId: it.id, date: it.properties.datetime, valid: res.valid, index: (old && old.index) || 'lai', crop, lai: res.lai, ndre: res.ndre, ndvi: res.ndvi };
