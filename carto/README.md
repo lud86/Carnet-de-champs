@@ -53,3 +53,7 @@ Règle CORS du bucket (Settings > CORS Policy) :
 `[{"AllowedOrigins":["https://lud86.github.io"],"AllowedMethods":["GET","HEAD"],"AllowedHeaders":["*"],"MaxAgeSeconds":3600}]`
 
 Essai local, sans R2 : `CARNET_FILE=carnet.json OUT_DIR=out python scripts/carto_sync/sync.py` (variable `STAC_MOCK` pour des catalogues simulés).
+
+## Sauvegarde sur GitHub
+
+Biomasses, références, pesées, zones, modulations, rendements et parcelles sont compressés dans `carto-plaine/sauvegarde.json.gz`, à côté du fichier du Carnet dans le dépôt de données, avec le jeton du Carnet. Envoi automatique 2 minutes après chaque modification (et à la fermeture de l'onglet s'il reste des modifications), boutons « Envoyer sur GitHub » et « Récupérer depuis GitHub » dans l'onglet Parcelles. Sur un nouvel appareil connecté au Carnet, la sauvegarde est récupérée à la première ouverture ; la récupération n'écrase jamais ce qui existe déjà sur l'appareil. Les images satellite, recalculables, n'y sont pas.

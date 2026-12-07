@@ -123,7 +123,12 @@ th{font-weight:600;color:var(--mute)}
       <input type="text" id="fieldSearch" placeholder="Rechercher une parcelle">
       <div class="list" id="fieldList"></div>
       <h2>Sauvegarde</h2>
-      <p class="hint">Les données restent dans ce navigateur. Exportez une sauvegarde pour les transférer sur un autre appareil ou, plus tard, sur le serveur.</p>
+      <p class="hint">Les biomasses, références, pesées, zones, modulations et rendements sont envoyés automatiquement sur GitHub, dans le dépôt de données du Carnet, 2 minutes après chaque modification. Sur un autre appareil connecté au Carnet, ils sont récupérés à la première ouverture.</p>
+      <p class="hint" id="ghSync"></p>
+      <div class="row">
+        <button class="btn" id="btnGhPush">Envoyer sur GitHub</button>
+        <button class="btn ghost" id="btnGhPull">Récupérer depuis GitHub</button>
+      </div>
       <div class="row">
         <button class="btn ghost" id="btnBackup">Exporter la sauvegarde</button>
         <span class="btn ghost file">Restaurer<input type="file" id="inRestore" accept=".json"></span>
@@ -231,7 +236,7 @@ th{font-weight:600;color:var(--mute)}
         </div>
         <p class="hint">Valeurs par défaut du référentiel quand rien n'est mesuré : reliquat 20 (sol superficiel) ou 30 (profond), minéralisation 20 ou 40, reliquat à la récolte 15 ou 30. Vérifiez qu'elles correspondent à l'arrêté en vigueur et à votre plan prévisionnel de fumure.</p>
         </div>
-        <p class="hint" style="opacity:.6">Version 2026-12-07-3</p>
+        <p class="hint" style="opacity:.6">Version 2026-12-07-4</p>
       </div>
     </section>
 
@@ -372,7 +377,7 @@ th{font-weight:600;color:var(--mute)}
 <script src="lib/proj4.js"></script>
 <script src="lib/shp.min.js"></script>
 <script src="lib/jszip.min.js"></script>
-<script src="core.js?v=2026-12-07-3"></script>
-<script src="app.js?v=2026-12-07-3"></script>
+<script src="core.js?v=2026-12-07-4"></script>
+<script src="app.js?v=2026-12-07-4"></script>
 </body>
 </html>

@@ -38,8 +38,8 @@ const DB = {
     });
   },
   get: (s, k) => DB.req(s, 'readonly', st => st.get(k)),
-  put: (s, v) => DB.req(s, 'readwrite', st => st.put(v)),
-  del: (s, k) => DB.req(s, 'readwrite', st => st.delete(k)),
+  put: (s, v) => { ghDirty(s, v && v.k); return DB.req(s, 'readwrite', st => st.put(v)); },
+  del: (s, k) => { ghDirty(s, k); return DB.req(s, 'readwrite', st => st.delete(k)); },
   all: s => DB.req(s, 'readonly', st => st.getAll()),
   byField: (s, id) => DB.req(s, 'readonly', st => st.index('fieldId').getAll(id)),
   clear: s => DB.req(s, 'readwrite', st => st.clear())
@@ -399,6 +399,77 @@ $('btnBackup').onclick = async () => {
   const json = JSON.stringify({ app: 'cartoplaine', v: 1, date: new Date().toISOString(), data: out }, (k, v) => ArrayBuffer.isView(v) ? { __ta: v.constructor.name, d: Array.from(v, x => Number.isFinite(x) ? x : null) } : v);
   download(`cartoplaine-${new Date().toISOString().slice(0, 10)}.json`, json, 'application/json');
 };
+// ---------- Sauvegarde sur GitHub (dépôt de données du Carnet) ----------
+// biomasses, références, pesées, zones, modulations, rendements et parcelles, compressés dans un seul fichier ;
+// envoi automatique 2 minutes après la dernière modification (les images satellite, recalculables, n'y sont pas)
+const GHB_STORES = ['fields', 'yields', 'zones', 'rx', 'bio', 'meta'];
+let ghTimer = null, ghBusy = false;
+function ghBackupPath(c) { const i = c.path.lastIndexOf('/'); return (i >= 0 ? c.path.slice(0, i + 1) : '') + 'carto-plaine/sauvegarde.json.gz'; }
+function ghDirty(store, key) {
+  if (!['yields', 'zones', 'rx', 'bio', 'meta'].includes(store)) return;
+  if (store === 'meta' && /^(gh-|fix-|refs-rematch)/.test(String(key || ''))) return;
+  try { localStorage.setItem('cp-gh-dirty', '1'); } catch (e) {}
+  if (typeof carnetCfg === 'function' && carnetCfg()) { clearTimeout(ghTimer); ghTimer = setTimeout(() => ghPush(false), 120000); }
+}
+const taReplacer = (k, v) => ArrayBuffer.isView(v) ? { __ta: v.constructor.name, d: Array.from(v, x => Number.isFinite(x) ? x : null) } : v;
+const taReviver = (k, v) => v && v.__ta && TA[v.__ta] ? TA[v.__ta].from(v.d, x => x === null ? NaN : x) : v;
+async function gzipBytes(str) { return new Uint8Array(await new Response(new Blob([str]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer()); }
+async function gunzipText(buf) { return await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).text(); }
+function b64(u8) { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); }
+async function ghPush(manual) {
+  const c = carnetCfg(); if (!c) { if (manual) flash('Connectez d\'abord le Carnet à GitHub sur cet appareil.', 7000); return; }
+  if (ghBusy) return; ghBusy = true;
+  try {
+    if (manual) status('Envoi de la sauvegarde sur GitHub…');
+    const out = {}; for (const st of GHB_STORES) out[st] = (await DB.all(st)).filter(r => !(st === 'meta' && /^gh-/.test(r.k)));
+    const body = await gzipBytes(JSON.stringify({ app: 'cartoplaine', v: 1, date: new Date().toISOString(), data: out }, taReplacer));
+    const url = `https://api.github.com/repos/${c.repo}/contents/${ghBackupPath(c)}`, H = { Authorization: 'Bearer ' + c.token, Accept: 'application/vnd.github+json' };
+    const cur = await fetch(url + `?t=${Date.now()}`, { headers: H, cache: 'no-store' });
+    const sha = cur.ok ? (await cur.json()).sha : undefined;
+    const r = await fetch(url, { method: 'PUT', headers: H, body: JSON.stringify({ message: 'Carto Plaine : sauvegarde', content: b64(body), sha }) });
+    if (!r.ok) throw new Error(`GitHub ${r.status}${r.status === 403 || r.status === 404 ? ' (le jeton doit pouvoir écrire dans le dépôt de données)' : ''}`);
+    try { localStorage.removeItem('cp-gh-dirty'); } catch (e) {}
+    await DB.req('meta', 'readwrite', st => st.put({ k: 'gh-sync', when: new Date().toISOString(), bytes: body.length }));
+    if (manual) flash(`Sauvegarde envoyée sur GitHub (${fmt(body.length / 1e6, 1)} Mo).`);
+  } catch (err) { if (manual) flash('Envoi GitHub impossible : ' + err.message, 9000); else console.warn(err); }
+  ghBusy = false; status(''); renderGhSync();
+}
+// récupération : ajoute ce qui manque sur cet appareil (rien de local n'est écrasé, sauf si « replace »)
+async function ghPull(manual, replace) {
+  const c = carnetCfg(); if (!c) { if (manual) flash('Connectez d\'abord le Carnet à GitHub sur cet appareil.', 7000); return 0; }
+  try {
+    if (manual) status('Récupération de la sauvegarde GitHub…');
+    const r = await fetch(`https://api.github.com/repos/${c.repo}/contents/${ghBackupPath(c)}?t=${Date.now()}`, { cache: 'no-store', headers: { Authorization: 'Bearer ' + c.token, Accept: 'application/vnd.github.raw' } });
+    if (r.status === 404) { if (manual) flash('Pas encore de sauvegarde sur GitHub.'); status(''); return 0; }
+    if (!r.ok) throw new Error('GitHub ' + r.status);
+    const obj = JSON.parse(await gunzipText(await r.arrayBuffer()), taReviver);
+    if (obj.app !== 'cartoplaine') throw new Error('fichier non reconnu');
+    let n = 0;
+    for (const st of Object.keys(obj.data)) {
+      if (!GHB_STORES.includes(st)) continue;
+      const kp = { fields: 'id', yields: 'id', zones: 'fieldId', rx: 'fieldId', bio: 'key', meta: 'k' }[st];
+      for (const rec of obj.data[st]) {
+        if (!replace && await DB.get(st, rec[kp])) continue;
+        await DB.req(st, 'readwrite', x => x.put(rec)); n++;
+      }
+    }
+    await DB.req('meta', 'readwrite', st => st.put({ k: 'gh-sync', when: new Date().toISOString(), pulled: obj.date }));
+    if (n) { await loadSamples(); await loadRefs(); await refreshBioAll(); S.field = null; await loadFields(); refreshAll(); }
+    if (manual) flash(n ? `${n} élément(s) récupéré(s) depuis GitHub (sauvegarde du ${frDate(obj.date)}).` : 'Rien de nouveau sur GitHub.');
+    status(''); renderGhSync(); return n;
+  } catch (err) { status(''); if (manual) flash('Récupération GitHub impossible : ' + err.message, 9000); else console.warn(err); return 0; }
+}
+async function renderGhSync() {
+  const el = $('ghSync'); if (!el) return;
+  const c = carnetCfg(); let m = null; try { m = await DB.get('meta', 'gh-sync'); } catch (e) {}
+  let dirty = false; try { dirty = !!localStorage.getItem('cp-gh-dirty'); } catch (e) {}
+  el.innerHTML = !c ? 'Carnet non connecté à GitHub sur cet appareil : la sauvegarde automatique est désactivée.'
+    : `Dépôt ${esc(c.repo)}, fichier ${esc(ghBackupPath(c))}. ${m ? `Dernière synchronisation : ${new Date(m.when).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })}.` : 'Pas encore synchronisé.'}${dirty ? ' Modifications en attente d\'envoi.' : ''}`;
+}
+$('btnGhPush').onclick = () => ghPush(true);
+$('btnGhPull').onclick = () => ghPull(true, false);
+window.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { let d = false; try { d = !!localStorage.getItem('cp-gh-dirty'); } catch (e) {} if (d && carnetCfg()) { clearTimeout(ghTimer); ghPush(false); } } });
+
 $('inRestore').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
   try {
@@ -1948,6 +2019,13 @@ $('btnCopyToken').onclick = async () => {
   await loadFields();
   await rematchRefs();
   refreshAll(); renderCarnet();
+  if (carnetCfg()) {
+    let first = true; try { first = !(await DB.get('meta', 'gh-sync')); } catch (e) {}
+    if (first) await ghPull(false, false);
+    let d = false; try { d = !!localStorage.getItem('cp-gh-dirty'); } catch (e) {}
+    if (d) ghPush(false);
+  }
+  renderGhSync();
   if (carnetCfg()) await syncCarnet(true);
   if (srvCfg()) { await srvLoadIndex(); if (S.field) await selectField(S.field.id, true); }
   await handleHash();
