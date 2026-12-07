@@ -174,6 +174,11 @@ th{font-weight:600;color:var(--mute)}
           <div style="flex:2 1 150px"><label for="bioCamp">Campagne</label><select id="bioCamp"></select></div>
           <div><label for="bioStage">Stade</label><select id="bioStage"><option value="EH">Entrée d'hiver</option><option value="SH">Sortie d'hiver</option></select></div>
         </div>
+        <div id="bioVarBox" hidden>
+          <label for="bioVar">Variété de la parcelle</label>
+          <input type="text" id="bioVar" list="bioVarList" autocomplete="off" placeholder="ex. LG ABSALON">
+          <datalist id="bioVarList"></datalist>
+        </div>
         <div id="bioSpring" class="empty" hidden></div>
         <div id="bioMain">
           <button class="btn" id="btnBio">Calculer la biomasse</button>
@@ -244,7 +249,7 @@ th{font-weight:600;color:var(--mute)}
         <div id="bioSampBox">
           <div id="bioCal"></div>
           <div class="row">
-            <div><label for="bioIdx">Indice satellite</label><select id="bioIdx"><option value="lai">LAI (recommandé)</option><option value="ndre">NDRE</option><option value="ndvi">NDVI</option></select></div>
+            <div><label for="bioIdx">Indice satellite</label><select id="bioIdx"><option value="lai">LAI (biomasse colza)</option><option value="cire">CI red-edge (chlorophylle, blé fin montaison)</option><option value="ndre">NDRE</option><option value="ndvi">NDVI</option></select></div>
             <div><label for="bioUnit">Valeur mesurée</label><select id="bioUnit"></select></div>
           </div>
           <p class="hint" id="bioUnitHint"></p>
@@ -262,7 +267,7 @@ th{font-weight:600;color:var(--mute)}
           </div>
           <div class="scroll" id="sampleList"></div>
         </div>
-        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-07-9</p>
+        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-07-10</p>
       </div>
     </section>
 
@@ -403,7 +408,7 @@ th{font-weight:600;color:var(--mute)}
 <script src="lib/proj4.js"></script>
 <script src="lib/shp.min.js"></script>
 <script src="lib/jszip.min.js"></script>
-<script src="core.js?v=2026-12-07-9"></script>
-<script src="app.js?v=2026-12-07-9"></script>
+<script src="core.js?v=2026-12-07-10"></script>
+<script src="app.js?v=2026-12-07-10"></script>
 </body>
 </html>

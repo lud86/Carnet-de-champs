@@ -57,3 +57,7 @@ Essai local, sans R2 : `CARNET_FILE=carnet.json OUT_DIR=out python scripts/carto
 ## Sauvegarde sur GitHub
 
 Biomasses, références, pesées, zones, modulations, rendements et parcelles sont compressés dans `carto-plaine/sauvegarde.json.gz`, à côté du fichier du Carnet dans le dépôt de données, avec le jeton du Carnet. Envoi automatique 2 minutes après chaque modification (et à la fermeture de l'onglet s'il reste des modifications), boutons « Envoyer sur GitHub » et « Récupérer depuis GitHub » dans l'onglet Parcelles. Sur un nouvel appareil connecté au Carnet, la sauvegarde est récupérée à la première ouverture ; la récupération n'écrase jamais ce qui existe déjà sur l'appareil. Les images satellite, recalculables, n'y sont pas.
+
+## Blé : dose d'azote fin montaison
+
+Stade « Fin montaison » (blé tendre, blé dur ; images du 25/03 au 10/05) avec l'unité « dose conseillée (kg N/ha) ». Références par parcelle (CSV : parcelle, code, surface_ha, culture `ble`, stade `FM`, variete, date de l'image, dose_fin_montaison) ou doses ponctuelles. Calage : dose = a + b × indice (CI red-edge par défaut, B8A/B5 − 1, sensible à la chlorophylle ; pente négative attendue) plus un écart par variété estimé sur les résidus et ramené vers 0 selon le nombre de parcelles (n / (n + 2)). Images des références à ± 5 jours. La carte de dose est bornée à 0–150, arrondie à 10 kg N/ha pour les zones de modulation et le PDF.

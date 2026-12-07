@@ -695,15 +695,18 @@ $('btnMean').onclick = async () => {
 
 
 // ---------- Biomasse et azote absorbé (entrée et sortie d'hiver) ----------
-const STAGE = { EH: "entrée d'hiver", SH: "sortie d'hiver" };
+const STAGE = { EH: "entrée d'hiver", SH: "sortie d'hiver", FM: 'fin montaison' };
+// stades proposés selon la culture ; « fin montaison » = conseil d'azote du dernier apport des blés (vers dernière feuille étalée − 10 jours)
+const stagesFor = crop => BCROP[crop] && BCROP[crop].fm ? ['EH', 'SH', 'FM'] : ['EH', 'SH'];
+const defaultIndex = stage => stage === 'FM' ? 'cire' : 'lai';
 // Azote absorbé : colza en vert = MV × 50 (EH) ou × 65 (SH), référentiel GREN Nouvelle-Aquitaine annexe 2.4 ;
 // matière sèche = MS × teneur critique (Justes 1994 pour les céréales, Colnenne 1998 pour le colza) ;
 // céréales sans pesée : Pi selon le nombre de talles (GREN NA annexe 2.1.b, tableau 4, source Arvalis) ;
 // cultures de printemps : Pi = 0, le bilan s'ouvre au 1er février (GREN NA annexe 2.2.a).
 const BCROP = {
   colza: { label: 'Colza', curve: 'colza', units: ['mv', 'ms', 'n'] },
-  ble: { label: 'Blé tendre', curve: 'ble', units: ['ms', 'n'], cereal: true },
-  bledur: { label: 'Blé dur', curve: 'ble', units: ['ms', 'n'], cereal: true },
+  ble: { label: 'Blé tendre', curve: 'ble', units: ['ms', 'n'], cereal: true, fm: true },
+  bledur: { label: 'Blé dur', curve: 'ble', units: ['ms', 'n'], cereal: true, fm: true },
   orge: { label: "Orge d'hiver", curve: 'ble', units: ['ms', 'n'], cereal: true },
   triticale: { label: 'Triticale', curve: 'ble', units: ['ms', 'n'], cereal: true },
   seigle: { label: 'Seigle', curve: 'ble', units: ['ms', 'n'], cereal: true },
@@ -713,11 +716,12 @@ const BCROP = {
 const BUNIT = {
   mv: { label: 'Biomasse verte (kg/m²)', short: 'kg/m² vert', max: 20, d: 2, hint: 'Pesées de colza vert au m² (comme pour la réglette azote).' },
   ms: { label: 'Matière sèche (kg MS/m²)', short: 'kg MS/m²', max: 5, d: 3, hint: 'Plantes coupées au ras du sol sur une surface connue, séchées à l\'étuve puis pesées (0,05 kg MS/m² = 0,5 t MS/ha).' },
-  n: { label: 'Azote absorbé analysé (kg N/ha)', short: 'kg N/ha', max: 400, d: 0, hint: 'Azote total des parties aériennes mesuré par un laboratoire ou un outil de pilotage.' }
+  n: { label: 'Azote absorbé analysé (kg N/ha)', short: 'kg N/ha', max: 400, d: 0, hint: 'Azote total des parties aériennes mesuré par un laboratoire ou un outil de pilotage.' },
+  dose: { label: 'Dose fin montaison conseillée (kg N/ha)', short: 'kg N/ha', max: 200, d: 0, hint: 'Dose du dernier apport conseillée par un outil de pilotage (Farmstar…), avec la variété de chaque parcelle.' }
 };
 const TALLES_PI = [10, 15, 20, 25, 30, 35, 40];
 function nOf(crop, unit, stage, v) {
-  if (!Number.isFinite(v) || v < 0) return NaN;
+  if (!Number.isFinite(v) || v < 0 || unit === 'dose') return NaN;
   if (unit === 'n') return v;
   if (unit === 'mv') return v * (stage === 'EH' ? 50 : 65);
   return C.nFromDM((BCROP[crop] || {}).curve || 'ble', v);
@@ -731,11 +735,11 @@ const sCrop = s => s.crop || 'colza', sUnit = s => s.unit || 'mv';
 function bioCrop() { return $('bioCrop').value; }
 function bioUnit() { return $('bioUnit').value; }
 const S2B = ['green', 'red', 'rededge1', 'rededge2', 'rededge3', 'nir08', 'swir16', 'swir22', 'nir', 'scl'];
-const IDX = { lai: { label: 'LAI (ESA)', d: 2 }, ndre: { label: 'NDRE', d: 3 }, ndvi: { label: 'NDVI', d: 3 } };
+const IDX = { lai: { label: 'LAI (ESA)', d: 2 }, cire: { label: 'CI red-edge', d: 2 }, ndre: { label: 'NDRE', d: 3 }, ndvi: { label: 'NDVI', d: 3 } };
 S.bio = []; S.samples = []; S.sampling = false;
 function bioCamp() { return +$('bioCamp').value; }
 function bioStage() { return $('bioStage').value; }
-function bioWindow(camp, stage) { return stage === 'EH' ? [`${camp - 1}-11-10`, `${camp - 1}-12-20`] : [`${camp}-01-15`, `${camp}-03-05`]; }
+function bioWindow(camp, stage) { return stage === 'EH' ? [`${camp - 1}-11-10`, `${camp - 1}-12-20`] : stage === 'FM' ? [`${camp}-03-25`, `${camp}-05-10`] : [`${camp}-01-15`, `${camp}-03-05`]; }
 function initBio() {
   $('bioCrop').innerHTML = Object.entries(BCROP).map(([k, c]) => `<option value="${k}">${c.label}</option>`).join('');
   try { const c = localStorage.getItem('cp-biocrop'); if (BCROP[c]) $('bioCrop').value = c; } catch (e) {}
@@ -745,8 +749,14 @@ function initBio() {
   $('bioStage').value = now.getMonth() >= 7 ? 'EH' : 'SH';
   setBioWindow();
 }
+function setBioStages() {
+  const st = stagesFor(bioCrop()), cur = $('bioStage').value;
+  const html = st.map(k => `<option value="${k}">${STAGE[k][0].toUpperCase() + STAGE[k].slice(1)}</option>`).join('');
+  if ($('bioStage').innerHTML !== html) { $('bioStage').innerHTML = html; $('bioStage').value = st.includes(cur) ? cur : st[0]; if (!st.includes(cur)) setBioWindow(); }
+}
 function setBioUnits(pref) {
-  const c = BCROP[bioCrop()], units = c.units || ['n'], cur = pref || $('bioUnit').value;
+  setBioStages();
+  const c = BCROP[bioCrop()], units = bioStage() === 'FM' ? ['dose'] : (c.units || ['n']), cur = pref || $('bioUnit').value;
   $('bioUnit').innerHTML = units.map(u => `<option value="${u}">${BUNIT[u].label}</option>`).join('');
   $('bioUnit').value = units.includes(cur) ? cur : units[0];
 }
@@ -764,7 +774,13 @@ $('bioTalles').onchange = async () => {
 };
 function setBioWindow() { const [a, b] = bioWindow(bioCamp(), bioStage()); $('bioFrom').value = a; $('bioTo').value = b; }
 $('bioCamp').onchange = () => { ndoseState = null; setBioWindow(); renderBio(); showBio(); };
-$('bioStage').onchange = () => { setBioWindow(); renderBio(); showBio(); };
+$('bioStage').onchange = () => { setBioWindow(); setBioUnits(); renderBio(); showBio(); };
+// variété de la parcelle (blé fin montaison) : gardée avec la biomasse calculée
+$('bioVar').onchange = async () => {
+  const b = curBio(), v = $('bioVar').value.trim().toUpperCase(); $('bioVar').value = v;
+  if (b) { b.variety = v; await DB.put('bio', b); await refreshBioAll(); }
+  renderBio(); showBio();
+};
 $('bioIdx').onchange = async () => { const b = curBio(); if (b) { b.index = $('bioIdx').value; await DB.put('bio', b); } renderBio(); showBio(); };
 async function loadRefs() { try { const m = await DB.get('meta', 'refs'); S.refs = m ? m.list : []; } catch (e) { S.refs = []; } }
 async function saveRefs() { await DB.put('meta', { k: 'refs', list: S.refs }); }
@@ -788,7 +804,7 @@ async function processBio(item, gArg, mArg) {
   const sunAz = Number.isFinite(pr['view:sun_azimuth']) ? pr['view:sun_azimuth'] : 165;
   const viewZen = Number.isFinite(pr['view:incidence_angle']) ? pr['view:incidence_angle'] : Number.isFinite(pr['view:off_nadir']) ? pr['view:off_nadir'] : 5;
   const viewAz = Number.isFinite(pr['view:azimuth']) ? pr['view:azimuth'] : 105;
-  const n = g.nx * g.ny, lai = new Float32Array(n).fill(NaN), ndre = new Float32Array(n).fill(NaN), ndvi = new Float32Array(n).fill(NaN);
+  const n = g.nx * g.ny, lai = new Float32Array(n).fill(NaN), ndre = new Float32Array(n).fill(NaN), ndvi = new Float32Array(n).fill(NaN), cire = new Float32Array(n).fill(NaN);
   let inF = 0, ok = 0;
   for (let k = 0; k < n; k++) {
     if (!m[k]) continue; inF++;
@@ -801,10 +817,12 @@ async function processBio(item, gArg, mArg) {
     if ((q === 7 || q === 2) && !((b08 - b[1]) / (b08 + b[1]) > 0.35 && b[1] < 0.1 && b08 > 0.15 && b[0] < 0.15)) continue;
     ndvi[k] = (b08 - b[1]) / (b08 + b[1]);
     ndre[k] = (b[5] - b[2]) / (b[5] + b[2]);
+    // indice de chlorophylle red-edge (Gitelson) : B8A / B5 − 1, suit la teneur en chlorophylle du couvert
+    if (b[2] > 0.005) cire[k] = b[5] / b[2] - 1;
     lai[k] = Math.max(0, C.laiS2(b, viewZen, sunZen, sunAz, viewAz));
     ok++;
   }
-  return { valid: inF ? ok / inF : 0, lai, ndre, ndvi };
+  return { valid: inF ? ok / inF : 0, lai, ndre, ndvi, cire };
 }
 $('btnBio').onclick = async () => {
   if (!S.field) return;
@@ -842,7 +860,7 @@ async function computeBio(it) {
   status(`Calcul du LAI (10 bandes) — image du ${frDate(it.properties.datetime)}…`);
   const r = await processBio(it);
   if (!r) throw new Error('image hors de la parcelle');
-  const rec = { key: `${S.field.id}|${bioCamp()}|${bioStage()}`, fieldId: S.field.id, camp: bioCamp(), stage: bioStage(), v: 3, sceneId: it.id, date: it.properties.datetime, valid: r.valid, index: (curBio() || {}).index || 'lai', crop: bioCrop(), lai: r.lai, ndre: r.ndre, ndvi: r.ndvi };
+  const rec = { key: `${S.field.id}|${bioCamp()}|${bioStage()}`, fieldId: S.field.id, camp: bioCamp(), stage: bioStage(), v: 3, sceneId: it.id, date: it.properties.datetime, valid: r.valid, index: (curBio() || {}).index || defaultIndex(bioStage()), crop: bioCrop(), variety: (curBio() || {}).variety || $('bioVar').value.trim().toUpperCase() || undefined, lai: r.lai, ndre: r.ndre, ndvi: r.ndvi, cire: r.cire };
   await DB.put('bio', rec);
   S.bio = (S.bio || []).filter(b => b.key !== rec.key).concat(rec);
   await refreshBioAll();
@@ -895,11 +913,29 @@ function bioPairs(camp, stage, index, crop, unit) {
 function bioCalOwn(camp, stage, index, crop, unit) {
   const p = bioPairs(camp, stage, index, crop, unit);
   if (p.length < 3) return storedCal(camp, stage, index, crop, unit);
-  const f = C.linfit(p.map(q => q.x), p.map(q => q.s.kg));
-  if (!(f && f.b > 0)) return null;
+  let f = C.linfit(p.map(q => q.x), p.map(q => q.s.kg));
+  if (unit === 'dose') { f = doseFit(p); if (!f) return null; }
+  else if (!(f && f.b > 0)) return null;
   Object.assign(f, { index, crop, unit, stage, camp });
   rememberCal(f);
   return f;
+}
+// dose fin montaison : droite dose = a + b × indice (pente négative attendue : plus le couvert est vert, moins il faut
+// d'azote) plus un écart par variété, estimé sur les parcelles de cette variété et ramené vers 0 quand elles sont peu
+// nombreuses (poids n / (n + 2)), car chaque variété n'a que quelques parcelles
+function doseFit(p) {
+  const vOf = q => (q.s.ref && q.s.ref.variety) || q.s.variety || '';
+  let off = {}, f = null;
+  for (let it = 0; it < 4; it++) {
+    f = C.linfit(p.map(q => q.x), p.map(q => q.s.kg - (off[vOf(q)] || 0))); if (!f) return null;
+    const acc = {};
+    for (const q of p) { const v = vOf(q); if (!v) continue; const r = q.s.kg - (f.a + f.b * q.x); (acc[v] = acc[v] || []).push(r); }
+    off = {}; for (const [v, r] of Object.entries(acc)) off[v] = r.reduce((x, y) => x + y, 0) / (r.length + 2);
+  }
+  const ys = p.map(q => q.s.kg), pr = p.map(q => f.a + f.b * q.x + (off[vOf(q)] || 0)), my = ys.reduce((x, y) => x + y, 0) / ys.length;
+  const ssr = ys.reduce((s0, y, i) => s0 + (y - pr[i]) ** 2, 0), sst = ys.reduce((s0, y) => s0 + (y - my) ** 2, 0);
+  const r2line = f.r2;
+  return Object.assign(f, { vOff: off, r2: sst ? 1 - ssr / sst : 0, rmse: Math.sqrt(ssr / ys.length), r2line });
 }
 // les calages sont aussi gardés sous forme de coefficients (sauvegardés sur GitHub) : un autre appareil peut s'en
 // servir sans avoir les images ni les pesées des parcelles de référence
@@ -911,7 +947,7 @@ function storedCal(camp, stage, index, crop, unit) {
 function rememberCal(f) {
   S.cals = S.cals || {};
   const k = calKey(f.camp, f.stage, f.index, f.crop, f.unit), old = S.cals[k];
-  const rec = { a: f.a, b: f.b, n: f.n, r2: f.r2, rmse: f.rmse, index: f.index, crop: f.crop, unit: f.unit, stage: f.stage, camp: f.camp };
+  const rec = { a: f.a, b: f.b, n: f.n, r2: f.r2, rmse: f.rmse, index: f.index, crop: f.crop, unit: f.unit, stage: f.stage, camp: f.camp, vOff: f.vOff };
   if (old && ['a', 'b', 'n'].every(x => Math.abs(old[x] - rec[x]) < 1e-9)) return;
   S.cals[k] = rec;
   DB.put('meta', { k: 'cals', map: S.cals }).catch(() => {});
@@ -933,21 +969,32 @@ function bioCalOf(b, unitPref) {
   return null;
 }
 function nGrid(b, cal) { const g = bioGrid(b, cal); for (let k = 0; k < g.length; k++) if (Number.isFinite(g[k])) g[k] = nOf(cal.crop, cal.unit, cal.stage, g[k]); return g; }
-function bioGrid(b, cal) { const src = b[cal.index], out = new Float32Array(src.length).fill(NaN); for (let k = 0; k < src.length; k++) if (Number.isFinite(src[k])) out[k] = Math.max(0, cal.a + cal.b * src[k]); return out; }
+function bioGrid(b, cal) {
+  const src = b[cal.index]; if (!src) return new Float32Array(0);
+  const out = new Float32Array(src.length).fill(NaN), dose = cal.unit === 'dose', off = dose && cal.vOff && b.variety ? (cal.vOff[b.variety] || 0) : 0;
+  for (let k = 0; k < src.length; k++) if (Number.isFinite(src[k])) { const v = cal.a + cal.b * src[k] + off; out[k] = dose ? Math.min(150, Math.max(0, v)) : Math.max(0, v); }
+  return out;
+}
 async function refreshBioAll() { S.bioAll = await DB.all('bio'); }
 function showBio() {
   if (!S.field || !document.querySelector('#tab-biomasse.on')) return;
   const b = curBio(); if (!b) { hideGrid(); return; }
   const idx = b.index || 'lai', cal = bioCal(b.camp, b.stage, idx, bCrop(b), bioUnit());
   if (cal) {
+    if (cal.unit === 'dose') {
+      const grid = bioGrid(b, cal), d = C.describe(grid), lo = Math.floor(Math.min(d.p5, 30) / 10) * 10, hi = Math.max(lo + 20, Math.ceil(d.p95 / 10) * 10), fn = v => C.relColor(1 - (v - lo) / (hi - lo));
+      S.shown = { kind: 'bio' };
+      showGrid(grid, fn, { title: `Dose d'azote fin montaison ${frDate(b.date)} (kg N/ha)`, fn, min: lo, max: hi, d: 0 });
+      return;
+    }
     const asN = S.bioView === 'n' || cal.unit === 'n', grid = asN ? nGrid(b, cal) : bioGrid(b, cal), d = C.describe(grid);
     const u = BUNIT[cal.unit], dd = asN ? 0 : u.d, lo = d.p5, hi = d.p95 > d.p5 ? d.p95 : d.p5 + (asN ? 5 : 0.1), fn = v => C.relColor((v - lo) / (hi - lo));
     S.shown = { kind: 'bio' };
     showGrid(grid, fn, { title: asN ? `Azote absorbé ${BCROP[bCrop(b)].label.toLowerCase()} ${STAGE[b.stage]} (kg N/ha)` : `Biomasse ${BCROP[bCrop(b)].label.toLowerCase()} ${STAGE[b.stage]} (${u.short})`, fn, min: lo, max: hi, d: dd });
   } else {
-    const d = C.describe(b[idx]), lo = idx === 'lai' ? 0 : d.p5, hi = idx === 'lai' ? Math.max(1, d.p95) : d.p95, fn = v => C.relColor((v - lo) / (hi - lo || 1));
+    const ix = b[idx] ? idx : 'lai', d = C.describe(b[ix]), lo = ix === 'lai' ? 0 : d.p5, hi = ix === 'lai' ? Math.max(1, d.p95) : d.p95, fn = v => C.relColor((v - lo) / (hi - lo || 1));
     S.shown = { kind: 'bio' };
-    showGrid(b[idx], fn, { title: `${IDX[idx].label} ${STAGE[b.stage]} ${frDate(b.date)}`, fn, min: lo, max: hi, d: IDX[idx].d });
+    showGrid(b[ix], fn, { title: `${IDX[ix].label} ${STAGE[b.stage]} ${frDate(b.date)}`, fn, min: lo, max: hi, d: IDX[ix].d });
   }
   renderSampleLayer();
 }
@@ -963,13 +1010,21 @@ function renderBio() {
   if (!has) return;
   const b = curBio();
   if (b && b.crop && b.crop !== bioCrop() && BCROP[b.crop]) { $('bioCrop').value = b.crop; setBioUnits(); }
-  const camp = bioCamp(), stage = bioStage(), idx = b ? (b.index || 'lai') : $('bioIdx').value;
+  const camp = bioCamp(), stage = bioStage(), idx = b ? (b[b.index || 'lai'] ? (b.index || 'lai') : 'lai') : (stage === 'FM' ? 'cire' : $('bioIdx').value);
   const crop = bioCrop(), BC = BCROP[crop], unit = bioUnit(), U = BUNIT[unit];
   $('bioIdx').value = idx;
   // l'onglet Réglages reprend la culture, la campagne et le stade de l'onglet Biomasse
   for (const k of ['Crop', 'Camp', 'Stage']) { const a = $('bio' + k), r = $('rg' + k); if (r.innerHTML !== a.innerHTML) r.innerHTML = a.innerHTML; r.value = a.value; }
   $('rgSpring').hidden = !BC.spring; $('bioMain').hidden = !!BC.spring;
-  $('bioSpring').hidden = !BC.spring; $('bioSampBox').hidden = !!BC.spring; $('bioTalBox').hidden = !BC.cereal; $('ndBox').hidden = crop !== 'colza';
+  const FM = stage === 'FM';
+  $('bioVarBox').hidden = !FM;
+  if (FM) {
+    $('bioVar').value = (b && b.variety) || ($('bioVar').dataset.field === S.field.id ? $('bioVar').value : '');
+    $('bioVar').dataset.field = S.field.id;
+    const vs = new Set([...(S.refs || []).map(r => r.variety), ...(S.bioAll || []).map(x => x.variety)].filter(Boolean));
+    $('bioVarList').innerHTML = [...vs].sort().map(v => `<option value="${esc(v)}">`).join('');
+  }
+  $('bioSpring').hidden = !BC.spring; $('bioSampBox').hidden = !!BC.spring; $('bioTalBox').hidden = !BC.cereal || FM; $('ndBox').hidden = crop !== 'colza';
   if (BC.spring) $('bioSpring').innerHTML = `<b>Azote absorbé à l'ouverture du bilan : 0 kg N/ha.</b><br>${esc(BC.label)} semé au printemps : le bilan s'ouvre au 1er février, avant le semis (référentiel GREN Nouvelle-Aquitaine, annexe 2.2.a). Les images restent utiles pour suivre la levée et l'hétérogénéité.`;
   $('bioUnitHint').textContent = `${U.hint} Faites-les à quelques jours de l'image : elles servent à toutes les parcelles de ${BC.label.toLowerCase()} du même stade et de la même campagne. Visez des zones faibles, moyennes et fortes. Azote absorbé = ${nMethod(crop, unit, stage)}.`;
   if (BC.cereal) renderTalles();
@@ -982,9 +1037,18 @@ function renderBio() {
   const list = S.samples.filter(s => s.camp === camp && s.stage === stage && sCrop(s) === crop && sUnit(s) === unit);
   $('sampleList').innerHTML = list.length ? `<table><thead><tr><th>Parcelle</th><th>${esc(U.short)}</th><th>${esc(IDX[idx].label)}</th><th>Calé</th><th></th></tr></thead><tbody>${list.map(s => { const p = pairs.find(q => q.s === s); const f = S.fields.find(x => x.id === s.fieldId); return `<tr><td>${esc(f ? f.name : '?')}</td><td>${fmt(s.kg, U.d)}</td><td>${p ? fmt(p.x, IDX[idx].d) : '–'}</td><td>${cal && p ? fmt(cal.a + cal.b * p.x, U.d) : '–'}</td><td><button class="btn small danger" data-del="${esc(s.id)}" aria-label="Supprimer">✕</button></td></tr>`; }).join('')}</tbody></table>` : '<p class="hint">Aucune pesée pour ce stade et cette campagne.</p>';
   $('bioCal').innerHTML = cal
-    ? `${cal.stored ? `<p class="hint">Calage récupéré d'un autre appareil (coefficients seulement : les images des parcelles de référence ne sont pas sur celui-ci).</p>` : ''}${cal.from ? `<p class="hint"><b>Calage de la campagne ${cal.from - 1}–${cal.from} réutilisé</b> (pas encore de pesée ni de référence cette année). Ajoutez quelques pesées cette campagne pour le vérifier.</p>` : ''}<div class="kpi"><div><b>${cal.n}</b><span>pesées et références</span></div><div><b>${fmt(cal.r2, 2)}</b><span>R²</span></div><div><b>± ${fmt(cal.rmse, 2)}</b><span>erreur moyenne (${esc(U.short)})</span></div></div><p class="hint">${unit === 'n' ? 'Azote absorbé' : 'Biomasse'} (${esc(U.short)}) = ${fmt(cal.a, 3)} + ${fmt(cal.b, 3)} × ${esc(IDX[idx].label)}.${cal.r2 < 0.5 ? ' <b class="neg">Relation faible : ajoutez des pesées dans des zones contrastées ou essayez un autre indice.</b>' : ''}</p>`
+    ? `${cal.stored ? `<p class="hint">Calage récupéré d'un autre appareil (coefficients seulement : les images des parcelles de référence ne sont pas sur celui-ci).</p>` : ''}${cal.from ? `<p class="hint"><b>Calage de la campagne ${cal.from - 1}–${cal.from} réutilisé</b> (pas encore de pesée ni de référence cette année). Ajoutez quelques pesées cette campagne pour le vérifier.</p>` : ''}<div class="kpi"><div><b>${cal.n}</b><span>pesées et références</span></div><div><b>${fmt(cal.r2, 2)}</b><span>R²</span></div><div><b>± ${fmt(cal.rmse, U.d ? 2 : 0)}</b><span>erreur moyenne (${esc(U.short)})</span></div></div>${unit === 'dose'
+      ? `<p class="hint">Dose (kg N/ha) = ${fmt(cal.a, 1)} ${cal.b < 0 ? '−' : '+'} ${fmt(Math.abs(cal.b), 1)} × ${esc(IDX[idx].label)}, plus l'écart de la variété${Number.isFinite(cal.r2line) ? ` (R² sans les variétés : ${fmt(cal.r2line, 2)})` : ''}.</p>${cal.vOff && Object.keys(cal.vOff).length ? `<div class="scroll"><table><thead><tr><th>Variété</th><th>Écart (kg N/ha)</th></tr></thead><tbody>${Object.entries(cal.vOff).sort((p, q) => p[1] - q[1]).map(([v, o]) => `<tr><td>${esc(v)}</td><td>${o >= 0 ? '+' : ''}${fmt(o, 0)}</td></tr>`).join('')}</tbody></table></div>` : ''}${cal.r2 < 0.5 ? '<p class="hint"><b class="neg">Relation faible : essayez un autre indice, ou ajoutez des références.</b></p>' : ''}`
+      : `<p class="hint">${unit === 'n' ? 'Azote absorbé' : 'Biomasse'} (${esc(U.short)}) = ${fmt(cal.a, 3)} + ${fmt(cal.b, 3)} × ${esc(IDX[idx].label)}.${cal.r2 < 0.5 ? ' <b class="neg">Relation faible : ajoutez des pesées dans des zones contrastées ou essayez un autre indice.</b>' : ''}</p>`}`
     : `<p class="hint">Il faut au moins 3 pesées ou références sur des parcelles qui ont une image pour ce stade (${pairs.length} pour l'instant). En attendant, la carte montre l'indice brut : il donne déjà les zones relatives.</p>`;
-  if (b && cal && !BC.spring) {
+  if (b && cal && unit === 'dose') {
+    const g0 = bioGrid(b, cal), d = C.describe(g0), r10 = v => Math.round(v / 10) * 10;
+    const voff = cal.vOff && b.variety ? cal.vOff[b.variety] : undefined;
+    $('bioRes').innerHTML = `<div class="kpi"><div><b>${fmt(r10(d.mean), 0)}</b><span>kg N/ha conseillés (moyenne)</span></div><div><b>${fmt(r10(d.p5), 0)}–${fmt(r10(d.p95), 0)}</b><span>kg N/ha selon les zones</span></div><div><b>${fmt(d.cv * 100, 0)} %</b><span>hétérogénéité</span></div></div>
+      <p class="hint">${b.variety ? (voff !== undefined ? `Variété ${esc(b.variety)} : ${voff >= 0 ? '+' : ''}${fmt(voff, 0)} kg N/ha par rapport à la moyenne des variétés.` : `Variété ${esc(b.variety)} absente des références : pas de correction variétale.`) : '<b>Indiquez la variété</b> pour corriger la dose.'} Le conseil ne vaut que sans apport d'azote dans les 20 jours avant l'image et après au moins 15 mm de pluie depuis le dernier apport.</p>
+      <button class="btn" id="btnFmRx">Préparer la modulation</button>`;
+    $('btnFmRx').onclick = () => rxFromGrid(g0, `Azote fin montaison ${camp}`, 10, 0, 150);
+  } else if (b && cal && !BC.spring) {
     const d = C.describe(bioGrid(b, cal)), dn = C.describe(nGrid(b, cal));
     $('bioRes').innerHTML = `<div class="kpi">${unit === 'n' ? '' : `<div><b>${fmt(d.mean, U.d)}</b><span>${esc(U.short)} en moyenne</span></div>`}<div><b>${fmt(dn.mean, 0)}</b><span>kg N/ha absorbés</span></div><div><b>${fmt(dn.p5, 0)}–${fmt(dn.p95, 0)}</b><span>kg N/ha selon les zones</span></div></div>
       ${unit === 'n' ? '' : `<label for="bioView">Carte affichée</label><select id="bioView"><option value="bio">Biomasse (${esc(U.short)})</option><option value="n">Azote absorbé (kg N/ha)</option></select>`}`;
@@ -993,7 +1057,7 @@ function renderBio() {
   // une ligne de calage dans l'onglet Biomasse, le détail est dans Réglages
   const src = cal ? [cal.from ? `campagne ${cal.from - 1}–${cal.from}` : null, (S.refs || []).some(r => r.camp === (cal.from || camp) && r.stage === stage) ? 'références' : null, S.samples.some(x => x.camp === (cal.from || camp) && x.stage === stage) ? 'pesées' : null].filter(Boolean).join(', ') : '';
   $('bioCalLine').innerHTML = BC.spring ? '' : cal
-    ? `Calage : ${cal.n} points${src ? ` (${esc(src)})` : ''}, R² ${fmt(cal.r2, 2)}, ± ${fmt(cal.rmse, 2)} ${esc(U.short)}. <button class="linkbtn" data-open="reglages">Réglages</button>`
+    ? `Calage : ${cal.n} points${src ? ` (${esc(src)})` : ''}, R² ${fmt(cal.r2, 2)}, ± ${fmt(cal.rmse, U.d ? 2 : 0)} ${esc(U.short)}. <button class="linkbtn" data-open="reglages">Réglages</button>`
     : `Pas encore de calage : la carte montre le ${esc(IDX[idx].label)} brut, qui donne déjà les zones relatives. <button class="linkbtn" data-open="reglages">Caler la biomasse</button>`;
   renderRefs();
   renderBioSum();
@@ -1036,22 +1100,24 @@ $('inRefs').onchange = async e => {
     const sep = (lines[0].match(/;/g) || []).length >= (lines[0].match(/,/g) || []).length ? ';' : ',';
     const head = lines[0].split(sep).map(h => normName(h));
     const col = re => head.findIndex(h => re.test(h));
-    const cN = col(/^(PARCELLE|NOM|CHAMP)/), cS = col(/^STADE/), cD = col(/^DATE/), cV = col(/^(BIOMASSE|VALEUR|KG)/), cC = col(/^CULTURE/), cU = col(/^UNITE/), cK = col(/^(CODE|ID)/), cH = col(/^(SURFACE|HA)/);
+    const cN = col(/^(PARCELLE|NOM|CHAMP)/), cS = col(/^STADE/), cD = col(/^DATE/), cV = col(/^(BIOMASSE|VALEUR|KG|DOSE FIN|DOSE)/), cVar = col(/^VARIET/), cC = col(/^CULTURE/), cU = col(/^UNITE/), cK = col(/^(CODE|ID)/), cH = col(/^(SURFACE|HA)/);
     if (cN < 0 || cS < 0 || cD < 0 || cV < 0) throw new Error('colonnes attendues : parcelle, stade, date, biomasse');
     let n = 0;
     for (const l of lines.slice(1)) {
       const c = l.split(sep), day = parseDay(c[cD]), v = parseFloat(String(c[cV]).replace(',', '.'));
-      const st = /^S|SORT/i.test(normName(c[cS])) ? 'SH' : /^E|ENTR/i.test(normName(c[cS])) ? 'EH' : null;
+      const sn = normName(c[cS]);
+      const st = /^(FM|FIN|MONT)/.test(sn) ? 'FM' : /^S|SORT/.test(sn) ? 'SH' : /^E|ENTR/.test(sn) ? 'EH' : null;
       if (!day || !st || !Number.isFinite(v)) continue;
       const y = +day.slice(0, 4), mo = +day.slice(5, 7), camp = mo >= 8 ? y + 1 : y;
       const crop = cC >= 0 && BCROP[String(c[cC]).trim().toLowerCase()] ? String(c[cC]).trim().toLowerCase() : 'colza';
-      const unit = cU >= 0 && BUNIT[String(c[cU]).trim().toLowerCase()] ? String(c[cU]).trim().toLowerCase() : 'mv';
+      const unit = st === 'FM' ? 'dose' : cU >= 0 && BUNIT[String(c[cU]).trim().toLowerCase()] ? String(c[cU]).trim().toLowerCase() : 'mv';
+      const variety = cVar >= 0 ? String(c[cVar]).trim().toUpperCase() || undefined : undefined;
       const name = c[cN].trim(), code = cK >= 0 ? String(c[cK]).trim() : '', id = `r|${code || normName(name)}|${camp}|${st}`;
       const ha = cH >= 0 ? parseFloat(String(c[cH]).replace(',', '.')) : NaN;
       const prev0 = (S.refs || []).find(r => r.id === id && r.fieldId);
       S.refs = (S.refs || []).filter(r => r.id !== id);
       const prev = prev0 || (S.refs || []).find(r => r.code && r.code === code && r.fieldId);
-      S.refs.push({ id, name, code, ha: Number.isFinite(ha) ? ha : null, fieldId: prev ? prev.fieldId : guessField(name, ha), camp, stage: st, date: day, crop, unit, value: v, src: f.name }); n++;
+      S.refs.push({ id, name, code, ha: Number.isFinite(ha) ? ha : null, fieldId: prev ? prev.fieldId : guessField(name, ha), camp, stage: st, date: day, crop, unit, value: v, variety, src: f.name }); n++;
     }
     await saveRefs(); renderBio();
     const nm = S.refs.filter(r => !r.fieldId).length;
@@ -1068,7 +1134,7 @@ function renderRefs() {
   $('refList').innerHTML = `<table><thead><tr><th>Référence</th><th>Parcelle</th><th>Image</th><th>${esc(U.short)}</th><th>${esc(IDX[idx].label)}</th><th></th></tr></thead><tbody>${list.map(r => {
     const b = r.fieldId ? (S.bioAll || []).find(x => x.fieldId === r.fieldId && x.camp === camp && x.stage === stage) : null;
     const ok = b && b.date && Math.abs(Date.parse(b.date) - Date.parse(r.date)) <= 10 * 864e5, d = ok ? C.describe(b[idx]) : null;
-    return `<tr><td>${esc(r.name)}${r.ha ? `<br><small>${fmt(r.ha, 2)} ha</small>` : ''}</td><td><select data-refield="${esc(r.id)}" style="min-height:34px;font-size:13px;min-width:130px;max-width:170px">${opts(r.fieldId)}</select></td><td>${frDate(r.date)}${ok ? `<br><small>${b.date.slice(0, 10) !== r.date ? 'S2 ' + frDate(b.date) + ' · ' : ''}${Math.round(b.valid * 100)} % visible</small>` : ''}</td><td>${fmt(r.value, U.d)}</td><td>${d && d.n ? fmt(d.mean, IDX[idx].d) : '–'}</td><td><button class="btn small danger" data-refdel="${esc(r.id)}" aria-label="Supprimer">✕</button></td></tr>`;
+    return `<tr><td>${esc(r.name)}${r.ha || r.variety ? `<br><small>${[r.ha ? fmt(r.ha, 2) + ' ha' : '', r.variety ? esc(r.variety) : ''].filter(Boolean).join(' · ')}</small>` : ''}${(() => { const f = r.fieldId && S.fields.find(x => x.id === r.fieldId); return f && r.ha && Math.abs(f.areaHa - r.ha) / r.ha > 0.25 ? `<br><small class="neg">parcelle de ${fmt(f.areaHa, 2)} ha : vérifiez le rattachement</small>` : ''; })()}</td><td><select data-refield="${esc(r.id)}" style="min-height:34px;font-size:13px;min-width:130px;max-width:170px">${opts(r.fieldId)}</select></td><td>${frDate(r.date)}${ok ? `<br><small>${b.date.slice(0, 10) !== r.date ? 'S2 ' + frDate(b.date) + ' · ' : ''}${Math.round(b.valid * 100)} % visible</small>` : ''}</td><td>${fmt(r.value, U.d)}</td><td>${d && d.n ? fmt(d.mean, IDX[idx].d) : '–'}</td><td><button class="btn small danger" data-refdel="${esc(r.id)}" aria-label="Supprimer">✕</button></td></tr>`;
   }).join('')}</tbody></table>`;
 }
 $('refList').onchange = async e => {
@@ -1089,7 +1155,7 @@ $('btnRefRun').onclick = async () => {
     const fl = S.fields.find(f => f.id === r.fieldId); if (!fl) continue;
     try {
       const g = fl.g, m = C.gridMask(g, fl.rings), bb = C.bboxOf(fl.rings), t0 = Date.parse(r.date);
-      const a = new Date(t0 - 10 * 864e5).toISOString().slice(0, 10), b2 = new Date(t0 + 10 * 864e5).toISOString().slice(0, 10);
+      const tol = stage === 'FM' ? 5 : 10, a = new Date(t0 - tol * 864e5).toISOString().slice(0, 10), b2 = new Date(t0 + tol * 864e5).toISOString().slice(0, 10);
       const items = (await stacSearch(SRC.S2, bb, null, 95, `${a}T00:00:00Z/${b2}T23:59:59Z`)).filter(it => footprintContains(it, bb))
         .sort((p, q) => Math.abs(Date.parse(p.properties.datetime) - t0) - Math.abs(Date.parse(q.properties.datetime) - t0) || p.properties['eo:cloud_cover'] - q.properties['eo:cloud_cover']);
       // la date de la référence d'abord ; si la parcelle y est trop nuageuse, la plus dégagée des dates voisines
@@ -1098,14 +1164,15 @@ $('btnRefRun').onclick = async () => {
         const res = await processBio(it, g, m); if (!res) continue;
         const dd = Math.abs(Date.parse(it.properties.datetime) - t0) / 864e5;
         // brume ou nuage fin non détecté : NDVI anormalement bas → la plus verte des dates dégagées est préférée
-        const nd = C.describe(res.ndvi).mean || 0, sc = res.valid - 0.03 * dd + nd;
+        // fin montaison : le blé change vite en avril, la date la plus proche compte davantage
+        const nd = C.describe(res.ndvi).mean || 0, sc = res.valid - (stage === 'FM' ? 0.1 : 0.03) * dd + nd;
         if (res.valid >= 0.3 && (!best || sc > best.score)) best = { it, res, score: sc, nd };
       }
       let done = false;
       if (best) {
         const it = best.it, res = best.res;
         const old = (S.bioAll || []).find(x => x.fieldId === fl.id && x.camp === camp && x.stage === stage);
-        const rec = { key: `${fl.id}|${camp}|${stage}`, fieldId: fl.id, camp, stage, v: 3, sceneId: it.id, date: it.properties.datetime, valid: res.valid, index: (old && old.index) || 'lai', crop, lai: res.lai, ndre: res.ndre, ndvi: res.ndvi };
+        const rec = { key: `${fl.id}|${camp}|${stage}`, fieldId: fl.id, camp, stage, v: 3, sceneId: it.id, date: it.properties.datetime, valid: res.valid, index: (old && old.index) || defaultIndex(stage), crop, variety: r.variety || (old && old.variety) || undefined, lai: res.lai, ndre: res.ndre, ndvi: res.ndvi, cire: res.cire };
         await DB.put('bio', rec);
         if (S.field && S.field.id === fl.id) S.bio = (S.bio || []).filter(x => x.key !== rec.key).concat(rec);
         r.sceneId = it.id; r.imgDate = it.properties.datetime; r.valid = res.valid; ok++; done = true;
@@ -1167,25 +1234,25 @@ $('btnBioPdf').onclick = async () => {
       const f = S.fields.find(x => x.id === b.fieldId); if (!f || !f.g) continue;
       const cal = bioCalOf(b, unitPref);
       const idx = b.index || 'lai';
-      const bio = cal ? bioGrid(b, cal) : b[idx], nG = cal ? nGrid(b, cal) : null;
+      const bio = cal ? bioGrid(b, cal) : (b[idx] || b.lai), nG = cal && cal.unit !== 'dose' ? nGrid(b, cal) : null;
       const d = C.describe(bio), dn = nG ? C.describe(nG) : null, ha = f.g.cell * f.g.cell / 1e4 * d.n;
       items.push({ f, b, cal, idx, bio, nG, d, dn, ha });
     }
     if (!items.length) { status(''); btn.disabled = false; return flash(`Aucune parcelle de ${BC.label.toLowerCase()} calculée en ${STAGE[stage]} ${camp - 1}–${camp}.`, 7000); }
     items.sort((p, q) => p.f.name.localeCompare(q.f.name, 'fr'));
-    const calOk = items.some(it => it.cal), U = BUNIT[(items.find(it => it.cal) || {}).cal?.unit || unitPref];
+    const calOk = items.some(it => it.cal), U = BUNIT[(items.find(it => it.cal) || {}).cal?.unit || unitPref], isDose = calOk && U === BUNIT.dose;
     // échelle commune à toutes les parcelles (5–95 %) pour pouvoir les comparer
     const all = []; for (const it of items) if (!calOk || it.cal) for (const v of it.bio) if (Number.isFinite(v)) all.push(v);
     all.sort((p, q) => p - q);
     const lo = all[Math.floor(all.length * 0.05)] ?? 0, hi = Math.max(all[Math.floor(all.length * 0.95)] ?? 1, lo + 0.05);
-    const colorFn = v => C.relColor((v - lo) / (hi - lo));
+    const colorFn = v => C.relColor(isDose ? 1 - (v - lo) / (hi - lo) : (v - lo) / (hi - lo));
     const unitTxt = calOk ? U.short : IDX[items[0].idx].label, dd = calOk ? U.d : IDX[items[0].idx].d;
 
     const { jsPDF } = window.jspdf, doc = new jsPDF({ unit: 'mm', format: 'a4' });
     // police standard du PDF : « ² » n'y est pas, on écrit m2 et R2
     const T0 = doc.text.bind(doc), clean = t => Array.isArray(t) ? t.map(clean) : String(t).replace(/²/g, '2').replace(/\u202f|\u00a0/g, ' ');
     doc.text = (t, ...a) => T0(clean(t), ...a);
-    const PW = 210, M = 14, title = `${calOk ? 'Biomasse et azote absorbé' : 'Indice de végétation'} – ${BC.label} – ${STAGE[stage]} ${camp - 1}–${camp}`;
+    const PW = 210, M = 14, title = `${isDose ? "Dose d'azote fin montaison" : calOk ? 'Biomasse et azote absorbé' : 'Indice de végétation'} – ${BC.label} – ${stage === 'FM' ? 'récolte ' + camp : STAGE[stage] + ' ' + (camp - 1) + '–' + camp}`;
     const footer = () => { const n = doc.getNumberOfPages(); for (let i = 1; i <= n; i++) { doc.setPage(i); doc.setFontSize(8); doc.setTextColor(120); doc.text(`Carto Plaine · images Sentinel-2 (Copernicus) · export du ${new Date().toLocaleDateString('fr-FR')}`, M, 290); doc.text(`${i} / ${n}`, PW - M, 290, { align: 'right' }); } };
     const legend = (x, y, w) => {
       for (let i = 0; i < 50; i++) { const c = colorFn(lo + (hi - lo) * i / 49); doc.setFillColor(c[0], c[1], c[2]); doc.rect(x + w * i / 50, y, w / 50 + 0.2, 4, 'F'); }
@@ -1195,11 +1262,12 @@ $('btnBioPdf').onclick = async () => {
     doc.setFontSize(15); doc.setTextColor(20); doc.text(title, M, 20, { maxWidth: PW - 2 * M });
     doc.setFontSize(9); doc.setTextColor(70);
     const c0 = (items.find(it => it.cal) || {}).cal;
-    const calTxt = c0 ? `Calage : ${c0.n} points${c0.from ? ` (campagne ${c0.from - 1}–${c0.from})` : ''}, R² ${fmt(c0.r2, 2)}, erreur moyenne ± ${fmt(c0.rmse, 2)} ${U.short}. Biomasse = ${fmt(c0.a, 3)} + ${fmt(c0.b, 3)} × ${IDX[c0.index].label}. Azote absorbé : ${nMethod(crop, c0.unit, stage)}.`
+    const calTxt = c0 && isDose ? `Calage sur ${c0.n} parcelles de référence${c0.from ? ` (récolte ${c0.from})` : ''}, R² ${fmt(c0.r2, 2)}, erreur moyenne ± ${fmt(c0.rmse, 0)} kg N/ha. Dose = ${fmt(c0.a, 1)} ${c0.b < 0 ? '−' : '+'} ${fmt(Math.abs(c0.b), 1)} × ${IDX[c0.index].label}, corrigée selon la variété. Conseil valable sans apport dans les 20 jours avant l'image et après au moins 15 mm de pluie depuis le dernier apport.`
+      : c0 ? `Calage : ${c0.n} points${c0.from ? ` (campagne ${c0.from - 1}–${c0.from})` : ''}, R² ${fmt(c0.r2, 2)}, erreur moyenne ± ${fmt(c0.rmse, 2)} ${U.short}. Biomasse = ${fmt(c0.a, 3)} + ${fmt(c0.b, 3)} × ${IDX[c0.index].label}. Azote absorbé : ${nMethod(crop, c0.unit, stage)}.`
       : `Pas de calage : les valeurs sont l'indice ${IDX[items[0].idx].label} brut, utile pour comparer les zones mais pas en kg/m².`;
     doc.text(doc.splitTextToSize(calTxt, PW - 2 * M), M, 28);
-    const head = calOk ? ['Parcelle', 'Surface', 'Image', 'Visible', 'Biomasse', 'N absorbé', 'N selon zones'] : ['Parcelle', 'Surface', 'Image', 'Visible', IDX[items[0].idx].label, 'Plage 5–95 %', ''];
-    const head2 = calOk ? ['', 'ha', '', '', U.short, 'kg N/ha', 'kg N/ha'] : ['', 'ha', '', '', 'moyen', '', ''];
+    const head = isDose ? ['Parcelle', 'Surface', 'Image', 'Visible', 'Variété', 'Dose', 'Selon zones'] : calOk ? ['Parcelle', 'Surface', 'Image', 'Visible', 'Biomasse', 'N absorbé', 'N selon zones'] : ['Parcelle', 'Surface', 'Image', 'Visible', IDX[items[0].idx].label, 'Plage 5–95 %', ''];
+    const head2 = isDose ? ['', 'ha', '', '', '', 'kg N/ha', 'kg N/ha'] : calOk ? ['', 'ha', '', '', U.short, 'kg N/ha', 'kg N/ha'] : ['', 'ha', '', '', 'moyen', '', ''];
     const cx = [M, 78, 96, 120, 138, 162, 182];
     let y = 44; doc.setFontSize(8.5); doc.setTextColor(20); doc.setFont(undefined, 'bold');
     head.forEach((h, i) => doc.text(h, cx[i], y)); doc.setFont(undefined, 'normal'); doc.setTextColor(110); head2.forEach((h, i) => doc.text(h, cx[i], y + 4)); doc.setTextColor(20);
@@ -1207,12 +1275,13 @@ $('btnBioPdf').onclick = async () => {
     let sw = 0, sb = 0, sn = 0;
     for (const it of items) {
       if (y > 272) { doc.addPage(); y = 20; }
-      const row = calOk && it.cal ? [it.f.name, fmt(it.ha, 2), frDate(it.b.date), `${Math.round(it.b.valid * 100)} %`, fmt(it.d.mean, dd), fmt(it.dn.mean, 0), `${fmt(it.dn.p5, 0)}–${fmt(it.dn.p95, 0)}`]
+      const r10 = v => fmt(Math.round(v / 10) * 10, 0);
+      const row = isDose && it.cal ? [it.f.name, fmt(it.ha, 2), frDate(it.b.date), `${Math.round(it.b.valid * 100)} %`, (it.b.variety || '–').slice(0, 12), r10(it.d.mean), `${r10(it.d.p5)}–${r10(it.d.p95)}`] : calOk && it.cal ? [it.f.name, fmt(it.ha, 2), frDate(it.b.date), `${Math.round(it.b.valid * 100)} %`, fmt(it.d.mean, dd), fmt(it.dn.mean, 0), `${fmt(it.dn.p5, 0)}–${fmt(it.dn.p95, 0)}`]
         : [it.f.name, fmt(it.ha, 2), frDate(it.b.date), `${Math.round(it.b.valid * 100)} %`, fmt(it.d.mean, dd), `${fmt(it.d.p5, dd)}–${fmt(it.d.p95, dd)}`, ''];
       row.forEach((v, i) => doc.text(String(v), cx[i], y, i === 0 ? { maxWidth: 60 } : undefined)); y += 5.5;
-      if (it.cal) { sw += it.ha; sb += it.d.mean * it.ha; sn += it.dn.mean * it.ha; }
+      if (it.cal) { sw += it.ha; sb += it.d.mean * it.ha; sn += (it.dn ? it.dn.mean : 0) * it.ha; }
     }
-    if (calOk && sw) { doc.line(M, y - 3.5, PW - M, y - 3.5); doc.setFont(undefined, 'bold'); doc.text('Moyenne pondérée', M, y + 1); doc.text(fmt(sw, 2), cx[1], y + 1); doc.text(fmt(sb / sw, dd), cx[4], y + 1); doc.text(fmt(sn / sw, 0), cx[5], y + 1); doc.setFont(undefined, 'normal'); y += 6; }
+    if (calOk && sw) { doc.line(M, y - 3.5, PW - M, y - 3.5); doc.setFont(undefined, 'bold'); doc.text('Moyenne pondérée', M, y + 1); doc.text(fmt(sw, 2), cx[1], y + 1); if (isDose) doc.text(fmt(Math.round(sb / sw / 10) * 10, 0), cx[5], y + 1); else { doc.text(fmt(sb / sw, dd), cx[4], y + 1); doc.text(fmt(sn / sw, 0), cx[5], y + 1); } doc.setFont(undefined, 'normal'); y += 6; }
     // une demi-page par parcelle
     let slot = 2;
     for (const it of items) {
@@ -1224,7 +1293,12 @@ $('btnBioPdf').onclick = async () => {
       doc.addImage(cv.toDataURL('image/png'), 'PNG', M, top + 8, mw, mh);
       const X = M + 118; let yy = top + 14;
       const kpi = (label, val) => { doc.setFontSize(8.5); doc.setTextColor(90); doc.text(label, X, yy); doc.setFontSize(13); doc.setTextColor(20); doc.text(val, X, yy + 6); yy += 14; };
-      if (it.cal) {
+      if (it.cal && isDose) {
+        kpi('Dose conseillée (moyenne)', `${fmt(Math.round(it.d.mean / 10) * 10, 0)} kg N/ha`);
+        kpi('Selon les zones (5–95 %)', `${fmt(Math.round(it.d.p5 / 10) * 10, 0)} – ${fmt(Math.round(it.d.p95 / 10) * 10, 0)} kg N/ha`);
+        kpi('Variété', it.b.variety || 'non indiquée');
+        kpi('Hétérogénéité (CV)', `${fmt(it.d.cv * 100, 0)} %`);
+      } else if (it.cal) {
         if (it.cal.unit !== 'n') kpi(`Biomasse moyenne (${U.short})`, fmt(it.d.mean, dd));
         kpi('Azote absorbé moyen', `${fmt(it.dn.mean, 0)} kg N/ha`);
         kpi('Azote selon les zones (5–95 %)', `${fmt(it.dn.p5, 0)} – ${fmt(it.dn.p95, 0)} kg N/ha`);
@@ -1238,7 +1312,7 @@ $('btnBioPdf').onclick = async () => {
       legend(X, yy + 3, 60);
     }
     footer();
-    doc.save(`biomasse-${crop}-${stage === 'EH' ? 'entree' : 'sortie'}-hiver-${camp - 1}-${camp}.pdf`);
+    doc.save(stage === 'FM' ? `azote-fin-montaison-${crop}-${camp}.pdf` : `biomasse-${crop}-${stage === 'EH' ? 'entree' : 'sortie'}-hiver-${camp - 1}-${camp}.pdf`);
     status(''); flash(`PDF exporté : ${items.length} parcelle(s).`);
   } catch (err) { status(''); flash('Export PDF impossible : ' + err.message, 8000); console.error(err); }
   btn.disabled = false;
@@ -1334,6 +1408,21 @@ async function showNdose() {
 }
 $('btnNdose').onclick = showNdose;
 // envoi vers la modulation : 4 zones de dose, dose moyenne de chaque zone arrondie à 5 kg
+// carte de modulation (4 zones) à partir d'une grille de doses
+async function rxFromGrid(X, label, step, min, max) {
+  const k = 4, vals = Array.from(X).filter((v, i) => S.mask[i] && Number.isFinite(v)); if (vals.length < 4) return flash('Pas assez de valeurs pour faire des zones.');
+  const centers = C.kmeans1d(vals, k);
+  let cls = C.majorityFilter(C.classify(X, S.mask, centers), S.g, 2); cls = C.fillGaps(cls, S.mask, S.g);
+  const st = C.zoneStats(cls, X, S.g, S.mask), R0 = v => Math.round(v / step) * step;
+  S.zones = { fieldId: S.field.id, src: 'dose', srcLabel: label, k, centers, base: cls,
+    defs: centers.map((c, i) => ({ id: i + 1, name: `Zone ${i + 1} · ${R0(c)} kg N`, color: C.relColor(1 - i / (k - 1)) })), drawn: [] };
+  await saveZones();
+  const rx = rxState(); rx.type = 'N'; rx.name = label; rx.doses = {};
+  for (let i = 1; i <= k; i++) rx.doses[i] = st[i] && st[i].n ? R0(st[i].mean) : R0(centers[i - 1]);
+  rx.def = R0(C.describe(X).mean); rx.min = min; rx.max = max;
+  await saveRx(); openTab('modulation'); renderRx(); rxSummary();
+  flash('Carte de modulation azote préparée : vérifiez les doses par zone puis exportez.', 6000);
+}
 $('btnNdoseRx').onclick = async () => {
   const r = ndoseGrid(await ndoseLoad()); if (!r) return;
   const k = 4, vals = Array.from(r.X).filter((v, i) => S.mask[i]), centers = C.kmeans1d(vals, k);
@@ -1382,7 +1471,7 @@ $('inSamples').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
   try {
     const { head, rows } = C.parseCsv(await f.text());
-    const la = head.find(h => /^lat/i.test(h)), lo = head.find(h => /^(lon|lng|long)/i.test(h)), kg = head.find(h => /bio|kg|poids|masse|azote|^n$|valeur|ms/i.test(h) && !/^(lat|lon|lng)/i.test(h));
+    const la = head.find(h => /^lat/i.test(h)), lo = head.find(h => /^(lon|lng|long)/i.test(h)), kg = head.find(h => /bio|kg|poids|masse|azote|^n$|valeur|ms|dose/i.test(h) && !/^(lat|lon|lng)/i.test(h));
     if (!la || !lo || !kg) throw new Error(`colonnes attendues : latitude, longitude, valeur (${BUNIT[bioUnit()].short})`);
     let n = 0;
     for (const r of rows) {
@@ -1634,8 +1723,11 @@ function layersOfField() {
   for (const b of (S.bio || []).slice().sort((p, q) => q.date.localeCompare(p.date))) {
     const cal = bioCalOf(b);
     if (cal) {
-      if (cal.unit !== 'n') L.push({ id: 'b:' + b.key, label: `Biomasse ${STAGE[b.stage]} ${b.camp} (${BUNIT[cal.unit].short})`, grid: bioGrid(b, cal), kind: 'bio', d: BUNIT[cal.unit].d });
-      L.push({ id: 'n:' + b.key, label: `Azote absorbé ${STAGE[b.stage]} ${b.camp} (kg N/ha)`, grid: nGrid(b, cal), kind: 'bio', d: 0 });
+      if (cal.unit === 'dose') L.push({ id: 'b:' + b.key, label: `Dose azote ${STAGE[b.stage]} ${b.camp} (kg N/ha)`, grid: bioGrid(b, cal), kind: 'bio', d: 0 });
+      else {
+        if (cal.unit !== 'n') L.push({ id: 'b:' + b.key, label: `Biomasse ${STAGE[b.stage]} ${b.camp} (${BUNIT[cal.unit].short})`, grid: bioGrid(b, cal), kind: 'bio', d: BUNIT[cal.unit].d });
+        L.push({ id: 'n:' + b.key, label: `Azote absorbé ${STAGE[b.stage]} ${b.camp} (kg N/ha)`, grid: nGrid(b, cal), kind: 'bio', d: 0 });
+      }
     }
     L.push({ id: 'l:' + b.key, label: `LAI ${STAGE[b.stage]} ${b.camp}`, grid: b.lai, kind: 'lai', d: 2 });
   }
@@ -2191,7 +2283,7 @@ $('btnCopyToken').onclick = async () => {
     const seen = new Set();
     for (const r of [...(S.refs || []), ...(S.samples || [])]) {
       const k = [r.camp, r.stage, r.crop || 'colza', r.unit || 'mv'].join('|'); if (seen.has(k)) continue; seen.add(k);
-      for (const idx of ['lai', 'ndre', 'ndvi']) bioCalOwn(r.camp, r.stage, idx, r.crop || 'colza', r.unit || 'mv');
+      for (const idx of ['lai', 'cire', 'ndre', 'ndvi']) bioCalOwn(r.camp, r.stage, idx, r.crop || 'colza', r.unit || 'mv');
     }
   } catch (e) { console.warn(e); }
   await loadFields();
