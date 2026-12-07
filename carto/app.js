@@ -2034,6 +2034,7 @@ function cmpRender(side) {
     : `<div class="ramp" style="background:linear-gradient(90deg,${[0, .25, .5, .75, 1].map(t => `rgb(${fn(lo + (hi - lo) * t)})`).join(',')})"></div><div class="ends"><span>${fmt(lo, l.d)}</span><span>${fmt(hi, l.d)}</span></div>`;
 }
 function cmpProbe(lngLat) {
+  if (!lngLat) return; CMP.last = lngLat;
   const g = S.g, i = Math.floor((lngLat.lng - g.west) / g.dLon), j = Math.floor((g.north - lngLat.lat) / g.dLat), k = j * g.nx + i;
   const inside = i >= 0 && j >= 0 && i < g.nx && j < g.ny && S.mask[k];
   const pt = inside ? { type: 'FeatureCollection', features: [{ type: 'Feature', geometry: { type: 'Point', coordinates: [lngLat.lng, lngLat.lat] } }] } : EMPTY;
@@ -2041,7 +2042,7 @@ function cmpProbe(lngLat) {
   if (!inside) { $('cmpRead').innerHTML = 'Hors de la parcelle.'; return; }
   const val = side => { const l = CMP.layers.find(x => x.id === $(side ? 'cmpSelB' : 'cmpSelA').value); if (!l) return '–'; const v = l.grid[k];
     if (l.kind === 'zones') { const d = l.defs.find(x => x.id === v); return d ? esc(d.name) : '–'; }
-    return Number.isFinite(v) ? fmt(v, l.d) : '–'; };
+    return Number.isFinite(v) ? fmt(v, l.d) : '<span style="font-weight:400;opacity:.7">pas de donnée ici</span>'; };
   const nm = side => { const l = CMP.layers.find(x => x.id === $(side ? 'cmpSelB' : 'cmpSelA').value); return l ? esc(l.label) : ''; };
   $('cmpRead').innerHTML = `<div>${nm(0)} : <b>${val(0)}</b></div><div>${nm(1)} : <b>${val(1)}</b></div>`;
 }
@@ -2066,7 +2067,7 @@ function cmpMap(el) {
 }
 $('btnCmp').onclick = () => {
   if (!S.field) return flash("Choisissez d'abord une parcelle.");
-  CMP.layers = cmpLayers();
+  CMP.layers = cmpLayers(); CMP.last = null;
   if (CMP.layers.length < 1) return flash('Pas encore de carte pour cette parcelle : calculez une image, une biomasse ou importez un rendement.', 7000);
   const opts = CMP.layers.map(l => `<option value="${esc(l.id)}">${esc(l.label)}</option>`).join('');
   $('cmpSelA').innerHTML = opts; $('cmpSelB').innerHTML = opts;
@@ -2120,8 +2121,8 @@ $('cmpDraw').onclick = () => {
 };
 $('cmpDrawOk').onclick = cmpZoneEnd;
 $('cmpDrawClear').onclick = () => { CMP.drawing = false; CMP.zone = []; $('cmpDraw').classList.remove('on'); $('cmpDrawOk').hidden = true; $('cmpDrawClear').hidden = true; $('cmpZone').hidden = true; CMP.maps.forEach(m => m.doubleClickZoom.enable()); cmpZoneShow(); };
-$('cmpSelA').onchange = () => { cmpRender(0); if (!CMP.drawing && CMP.zone.length >= 3) cmpZoneStats(); };
-$('cmpSelB').onchange = () => { cmpRender(1); if (!CMP.drawing && CMP.zone.length >= 3) cmpZoneStats(); };
+$('cmpSelA').onchange = () => { cmpRender(0); if (CMP.last) cmpProbe(CMP.last); if (!CMP.drawing && CMP.zone.length >= 3) cmpZoneStats(); };
+$('cmpSelB').onchange = () => { cmpRender(1); if (CMP.last) cmpProbe(CMP.last); if (!CMP.drawing && CMP.zone.length >= 3) cmpZoneStats(); };
 $('cmpClose').onclick = () => { $('cmpDrawClear').click(); $('cmp').hidden = true; CMP.maps.forEach(m => m.remove()); CMP.maps = []; };
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('cmp').hidden) $('cmpClose').click(); });
 
