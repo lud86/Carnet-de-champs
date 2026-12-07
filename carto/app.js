@@ -698,7 +698,13 @@ $('btnMean').onclick = async () => {
 const STAGE = { EH: "entrée d'hiver", SH: "sortie d'hiver", FM: 'fin montaison' };
 // stades proposés selon la culture ; « fin montaison » = conseil d'azote du dernier apport des blés (vers dernière feuille étalée − 10 jours)
 const stagesFor = crop => BCROP[crop] && BCROP[crop].fm ? ['EH', 'SH', 'FM'] : ['EH', 'SH'];
-const defaultIndex = stage => stage === 'FM' ? 'cire' : 'lai';
+// fin montaison : le LAI suit le mieux les cartes Farmstar 2025 (à la parcelle comme à l'intérieur des parcelles)
+const defaultIndex = stage => 'lai';
+const idxOf = b => b.stage === 'FM' ? 'lai' : (b[b.index || 'lai'] ? (b.index || 'lai') : 'lai');
+// modulation intra-parcellaire fin montaison, calée sur les cartes Farmstar 2025 (15 parcelles bien superposées,
+// 13 000 pixels de 10 m) : dose = dose moyenne − 56 × (LAI du pixel / LAI moyen − 1), R² intra-parcelle 0,55 ;
+// sol nu ou culture absente (NDVI < 0,35) : 0, comme sur les cartes Farmstar
+const FM_BETA = -56, FM_NDVI0 = 0.35;
 // Azote absorbé : colza en vert = MV × 50 (EH) ou × 65 (SH), référentiel GREN Nouvelle-Aquitaine annexe 2.4 ;
 // matière sèche = MS × teneur critique (Justes 1994 pour les céréales, Colnenne 1998 pour le colza) ;
 // céréales sans pesée : Pi selon le nombre de talles (GREN NA annexe 2.1.b, tableau 4, source Arvalis) ;
@@ -776,6 +782,12 @@ function setBioWindow() { const [a, b] = bioWindow(bioCamp(), bioStage()); $('bi
 $('bioCamp').onchange = () => { ndoseState = null; setBioWindow(); renderBio(); showBio(); };
 $('bioStage').onchange = () => { setBioWindow(); setBioUnits(); renderBio(); showBio(); };
 // variété de la parcelle (blé fin montaison) : gardée avec la biomasse calculée
+$('bioDoseMoy').onchange = async () => {
+  const b = curBio(); if (!b) return flash("Calculez d'abord l'image de la parcelle.");
+  const v = parseFloat(String($('bioDoseMoy').value).replace(',', '.'));
+  b.doseMoy = Number.isFinite(v) ? Math.max(0, Math.min(150, v)) : undefined; await DB.put('bio', b); await refreshBioAll();
+  renderBio(); showBio();
+};
 $('bioVar').onchange = async () => {
   const b = curBio(), v = $('bioVar').value.trim().toUpperCase(); $('bioVar').value = v;
   if (b) { b.variety = v; await DB.put('bio', b); await refreshBioAll(); }
@@ -965,21 +977,35 @@ const bCrop = b => b.crop || 'colza';
 function bioCalOf(b, unitPref) {
   const c = BCROP[bCrop(b)]; if (!c || !c.units) return null;
   const order = unitPref ? [unitPref, ...c.units.filter(u => u !== unitPref)] : c.units;
-  for (const u of order) { const cal = bioCal(b.camp, b.stage, b.index || 'lai', bCrop(b), u); if (cal) return cal; }
+  for (const u of order) { const cal = bioCal(b.camp, b.stage, idxOf(b), bCrop(b), u); if (cal) return cal; }
   return null;
 }
 function nGrid(b, cal) { const g = bioGrid(b, cal); for (let k = 0; k < g.length; k++) if (Number.isFinite(g[k])) g[k] = nOf(cal.crop, cal.unit, cal.stage, g[k]); return g; }
 function bioGrid(b, cal) {
   const src = b[cal.index]; if (!src) return new Float32Array(0);
-  const out = new Float32Array(src.length).fill(NaN), dose = cal.unit === 'dose', off = dose && cal.vOff && b.variety ? (cal.vOff[b.variety] || 0) : 0;
-  for (let k = 0; k < src.length; k++) if (Number.isFinite(src[k])) { const v = cal.a + cal.b * src[k] + off; out[k] = dose ? Math.min(150, Math.max(0, v)) : Math.max(0, v); }
+  const out = new Float32Array(src.length).fill(NaN);
+  if (cal.unit === 'dose') {
+    const m = C.describe(src).mean, D = fmDose(b, cal);
+    for (let k = 0; k < src.length; k++) if (Number.isFinite(src[k])) {
+      out[k] = b.ndvi && b.ndvi[k] < FM_NDVI0 ? 0 : Math.min(150, Math.max(0, D + FM_BETA * (src[k] / m - 1)));
+    }
+    return out;
+  }
+  for (let k = 0; k < src.length; k++) if (Number.isFinite(src[k])) out[k] = Math.max(0, cal.a + cal.b * src[k]);
   return out;
+}
+// dose moyenne de la parcelle en fin montaison : celle que l'utilisateur a fixée, sinon l'estimation du calage
+// (droite sur le LAI moyen des parcelles de référence, plus l'écart de la variété)
+function fmDose(b, cal) {
+  if (Number.isFinite(b.doseMoy)) return b.doseMoy;
+  const m = C.describe(b[cal.index] || b.lai).mean, off = cal.vOff && b.variety ? (cal.vOff[b.variety] || 0) : 0;
+  return Math.min(150, Math.max(0, cal.a + cal.b * m + off));
 }
 async function refreshBioAll() { S.bioAll = await DB.all('bio'); }
 function showBio() {
   if (!S.field || !document.querySelector('#tab-biomasse.on')) return;
   const b = curBio(); if (!b) { hideGrid(); return; }
-  const idx = b.index || 'lai', cal = bioCal(b.camp, b.stage, idx, bCrop(b), bioUnit());
+  const idx = idxOf(b), cal = bioCal(b.camp, b.stage, idx, bCrop(b), bioUnit());
   if (cal) {
     if (cal.unit === 'dose') {
       const grid = bioGrid(b, cal), d = C.describe(grid), lo = Math.floor(Math.min(d.p5, 30) / 10) * 10, hi = Math.max(lo + 20, Math.ceil(d.p95 / 10) * 10), fn = v => C.relColor(1 - (v - lo) / (hi - lo));
@@ -1010,7 +1036,7 @@ function renderBio() {
   if (!has) return;
   const b = curBio();
   if (b && b.crop && b.crop !== bioCrop() && BCROP[b.crop]) { $('bioCrop').value = b.crop; setBioUnits(); }
-  const camp = bioCamp(), stage = bioStage(), idx = b ? (b[b.index || 'lai'] ? (b.index || 'lai') : 'lai') : (stage === 'FM' ? 'cire' : $('bioIdx').value);
+  const camp = bioCamp(), stage = bioStage(), idx = b ? idxOf(b) : (stage === 'FM' ? 'lai' : $('bioIdx').value);
   const crop = bioCrop(), BC = BCROP[crop], unit = bioUnit(), U = BUNIT[unit];
   $('bioIdx').value = idx;
   // l'onglet Réglages reprend la culture, la campagne et le stade de l'onglet Biomasse
@@ -1021,6 +1047,7 @@ function renderBio() {
   if (FM) {
     $('bioVar').value = (b && b.variety) || ($('bioVar').dataset.field === S.field.id ? $('bioVar').value : '');
     $('bioVar').dataset.field = S.field.id;
+    $('bioDoseMoy').value = b && Number.isFinite(b.doseMoy) ? b.doseMoy : '';
     const vs = new Set([...(S.refs || []).map(r => r.variety), ...(S.bioAll || []).map(x => x.variety)].filter(Boolean));
     $('bioVarList').innerHTML = [...vs].sort().map(v => `<option value="${esc(v)}">`).join('');
   }
@@ -1045,6 +1072,7 @@ function renderBio() {
     const g0 = bioGrid(b, cal), d = C.describe(g0), r10 = v => Math.round(v / 10) * 10;
     const voff = cal.vOff && b.variety ? cal.vOff[b.variety] : undefined;
     $('bioRes').innerHTML = `<div class="kpi"><div><b>${fmt(r10(d.mean), 0)}</b><span>kg N/ha conseillés (moyenne)</span></div><div><b>${fmt(r10(d.p5), 0)}–${fmt(r10(d.p95), 0)}</b><span>kg N/ha selon les zones</span></div><div><b>${fmt(d.cv * 100, 0)} %</b><span>hétérogénéité</span></div></div>
+      <p class="hint">Dose moyenne ${Number.isFinite(b.doseMoy) ? `<b>fixée à ${fmt(b.doseMoy, 0)}</b>` : `estimée à ${fmt(fmDose(b, cal), 0)} (± ${fmt(cal.rmse, 0)})`} kg N/ha ; la carte module autour de cette dose selon la biomasse (zones plus fournies : moins d'azote ; sol nu : 0).</p>
       <p class="hint">${b.variety ? (voff !== undefined ? `Variété ${esc(b.variety)} : ${voff >= 0 ? '+' : ''}${fmt(voff, 0)} kg N/ha par rapport à la moyenne des variétés.` : `Variété ${esc(b.variety)} absente des références : pas de correction variétale.`) : '<b>Indiquez la variété</b> pour corriger la dose.'} Le conseil ne vaut que sans apport d'azote dans les 20 jours avant l'image et après au moins 15 mm de pluie depuis le dernier apport.</p>
       <button class="btn" id="btnFmRx">Préparer la modulation</button>`;
     $('btnFmRx').onclick = () => rxFromGrid(g0, `Azote fin montaison ${camp}`, 10, 0, 150);
@@ -1233,7 +1261,7 @@ $('btnBioPdf').onclick = async () => {
       if (b.camp !== camp || b.stage !== stage || bCrop(b) !== crop) continue;
       const f = S.fields.find(x => x.id === b.fieldId); if (!f || !f.g) continue;
       const cal = bioCalOf(b, unitPref);
-      const idx = b.index || 'lai';
+      const idx = idxOf(b);
       const bio = cal ? bioGrid(b, cal) : (b[idx] || b.lai), nG = cal && cal.unit !== 'dose' ? nGrid(b, cal) : null;
       const d = C.describe(bio), dn = nG ? C.describe(nG) : null, ha = f.g.cell * f.g.cell / 1e4 * d.n;
       items.push({ f, b, cal, idx, bio, nG, d, dn, ha });

@@ -60,4 +60,6 @@ Biomasses, références, pesées, zones, modulations, rendements et parcelles so
 
 ## Blé : dose d'azote fin montaison
 
-Stade « Fin montaison » (blé tendre, blé dur ; images du 25/03 au 10/05) avec l'unité « dose conseillée (kg N/ha) ». Références par parcelle (CSV : parcelle, code, surface_ha, culture `ble`, stade `FM`, variete, date de l'image, dose_fin_montaison) ou doses ponctuelles. Calage : dose = a + b × indice (CI red-edge par défaut, B8A/B5 − 1, sensible à la chlorophylle ; pente négative attendue) plus un écart par variété estimé sur les résidus et ramené vers 0 selon le nombre de parcelles (n / (n + 2)). Images des références à ± 5 jours. La carte de dose est bornée à 0–150, arrondie à 10 kg N/ha pour les zones de modulation et le PDF.
+Stade « Fin montaison » (blé tendre, blé dur ; images du 25/03 au 10/05), unité « dose conseillée (kg N/ha) ». Calé sur les conseils Farmstar 2025 (21 parcelles) :
+- dose moyenne de la parcelle = a + b × LAI moyen (+ écart de la variété, ramené vers 0 selon le nombre de parcelles), calée sur les références par parcelle ; ou dose fixée par l'utilisateur. Sur 2025 : R² 0,43 à la parcelle (± 14 kg N/ha), la variété n'améliore pas la prévision sur une seule campagne ;
+- modulation : dose du pixel = dose moyenne − 56 × (LAI du pixel / LAI moyen − 1), bornée à 0–150, 0 si NDVI < 0,35 (sol nu). Pente calée sur 13 000 pixels de 15 cartes Farmstar bien superposées (R² intra-parcelle 0,55) ; avec la bonne dose moyenne, la carte reproduit celles de Farmstar à R² 0,69 (± 15 kg N/ha).

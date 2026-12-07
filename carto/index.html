@@ -178,6 +178,8 @@ th{font-weight:600;color:var(--mute)}
           <label for="bioVar">Variété de la parcelle</label>
           <input type="text" id="bioVar" list="bioVarList" autocomplete="off" placeholder="ex. LG ABSALON">
           <datalist id="bioVarList"></datalist>
+          <label for="bioDoseMoy">Dose moyenne de la parcelle (facultatif, kg N/ha)</label>
+          <input type="number" id="bioDoseMoy" min="0" max="150" step="5" placeholder="vide = estimée par le calage">
         </div>
         <div id="bioSpring" class="empty" hidden></div>
         <div id="bioMain">
@@ -267,7 +269,7 @@ th{font-weight:600;color:var(--mute)}
           </div>
           <div class="scroll" id="sampleList"></div>
         </div>
-        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-07-10</p>
+        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-07-11</p>
       </div>
     </section>
 
@@ -408,7 +410,7 @@ th{font-weight:600;color:var(--mute)}
 <script src="lib/proj4.js"></script>
 <script src="lib/shp.min.js"></script>
 <script src="lib/jszip.min.js"></script>
-<script src="core.js?v=2026-12-07-10"></script>
-<script src="app.js?v=2026-12-07-10"></script>
+<script src="core.js?v=2026-12-07-11"></script>
+<script src="app.js?v=2026-12-07-11"></script>
 </body>
 </html>
