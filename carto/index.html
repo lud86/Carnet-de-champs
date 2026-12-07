@@ -62,6 +62,8 @@ th{font-weight:600;color:var(--mute)}
 #legend .cls{display:flex;align-items:center;gap:6px;margin-top:3px}
 #drawbar{position:absolute;bottom:10px;left:50%;transform:translateX(-50%);width:max-content;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px;display:none;gap:8px;align-items:center;z-index:3;box-shadow:0 4px 18px rgba(0,0,0,.18);flex-wrap:wrap;max-width:calc(100% - 20px)}
 #drawbar.on{display:flex}
+#beditbar{position:absolute;bottom:10px;left:50%;transform:translateX(-50%);width:max-content;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px;display:none;gap:8px;align-items:center;z-index:3;box-shadow:0 4px 18px rgba(0,0,0,.18);flex-wrap:wrap;max-width:calc(100% - 20px)}#beditbar.on{display:flex}body:has(#beditbar.on) #legend{display:none}#beditDel.on{background:#c2410c;color:#fff;border-color:#c2410c}
+@media(max-width:600px){#beditTxt{display:none}#beditbar{gap:6px;padding:6px}#beditbar .btn.small{padding:4px 8px;font-size:13px}}
 #samplebar{position:absolute;bottom:10px;left:50%;transform:translateX(-50%);width:max-content;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px;display:none;gap:8px;align-items:center;z-index:3;box-shadow:0 4px 18px rgba(0,0,0,.18);flex-wrap:wrap;max-width:calc(100% - 20px)}#samplebar.on{display:flex}body:has(#samplebar.on) #legend{display:none}#drawbar.on~#legend,body:has(#drawbar.on) #legend{display:none}
 @media(max-width:600px){#drawTxt,#sampleTxt{display:none}#samplebar{gap:6px;padding:6px}#drawbar{gap:6px;padding:6px}#drawbar .btn.small{padding:4px 8px;font-size:13px}}
 #basemap{position:absolute;top:10px;right:10px;z-index:2;display:flex;background:var(--bg);border:1px solid var(--line);border-radius:8px;overflow:hidden}
@@ -269,7 +271,7 @@ th{font-weight:600;color:var(--mute)}
           </div>
           <div class="scroll" id="sampleList"></div>
         </div>
-        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-07-11</p>
+        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-07-12</p>
       </div>
     </section>
 
@@ -400,6 +402,8 @@ th{font-weight:600;color:var(--mute)}
     <div id="samplebar" class="drawbar2"><span id="sampleTxt"></span>
       <input type="text" inputmode="decimal" id="sampleKg" placeholder="kg/m²" style="width:90px;min-height:34px;padding:4px 8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)">
       <button class="btn small" id="sampleOk">Enregistrer</button><button class="btn small ghost" id="sampleCancel">Annuler</button></div>
+    <div id="beditbar"><span id="beditTxt"></span>
+      <button class="btn small ghost" id="beditDel">Supprimer des points</button><button class="btn small ghost" id="beditUndo">Annuler</button><button class="btn small" id="beditOk">Enregistrer</button><button class="btn small danger" id="beditCancel">Abandonner</button></div>
     <div id="drawbar"><span id="drawTxt">Touchez la carte pour placer les points</span>
       <select id="drawTarget" style="width:auto;min-height:34px;font-size:14px"></select>
       <button class="btn small" id="drawOk">Terminer</button><button class="btn small ghost" id="drawUndo">Annuler le point</button><button class="btn small danger" id="drawCancel">Abandonner</button></div>
@@ -410,7 +414,7 @@ th{font-weight:600;color:var(--mute)}
 <script src="lib/proj4.js"></script>
 <script src="lib/shp.min.js"></script>
 <script src="lib/jszip.min.js"></script>
-<script src="core.js?v=2026-12-07-11"></script>
-<script src="app.js?v=2026-12-07-11"></script>
+<script src="core.js?v=2026-12-07-12"></script>
+<script src="app.js?v=2026-12-07-12"></script>
 </body>
 </html>

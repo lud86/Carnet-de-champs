@@ -95,6 +95,12 @@ mapReady.then(() => {
   map.addLayer({ id: 'draw-fill', type: 'fill', source: 'draw', filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'fill-color': '#2b6cb0', 'fill-opacity': 0.2 } });
   map.addLayer({ id: 'draw-line', type: 'line', source: 'draw', paint: { 'line-color': '#2b6cb0', 'line-width': 2 } });
   map.addLayer({ id: 'draw-pt', type: 'circle', source: 'draw', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-radius': 5, 'circle-color': '#fff', 'circle-stroke-color': '#2b6cb0', 'circle-stroke-width': 2 } });
+  map.addSource('bedit', { type: 'geojson', data: EMPTY });
+  map.addLayer({ id: 'bedit-fill', type: 'fill', source: 'bedit', filter: ['==', ['get', 'k'], 'poly'], paint: { 'fill-color': '#e0a526', 'fill-opacity': 0.15 } });
+  map.addLayer({ id: 'bedit-line', type: 'line', source: 'bedit', filter: ['==', ['get', 'k'], 'poly'], paint: { 'line-color': '#e0a526', 'line-width': 2.5 } });
+  map.addLayer({ id: 'bedit-m', type: 'circle', source: 'bedit', filter: ['==', ['get', 'k'], 'm'], paint: { 'circle-radius': 5, 'circle-color': '#ffffff', 'circle-opacity': 0.6, 'circle-stroke-color': '#e0a526', 'circle-stroke-width': 1 } });
+  map.addLayer({ id: 'bedit-v', type: 'circle', source: 'bedit', filter: ['==', ['get', 'k'], 'v'], paint: { 'circle-radius': 7, 'circle-color': '#ffffff', 'circle-stroke-color': '#c2410c', 'circle-stroke-width': 2.5 } });
+  for (const L of ['bedit-v', 'bedit-m']) { map.on('mousedown', L, beditDown); map.on('touchstart', L, beditDown); map.on('mouseenter', L, () => { map.getCanvas().style.cursor = 'move'; }); map.on('mouseleave', L, () => { map.getCanvas().style.cursor = ''; }); }
   map.on('click', onMapClick);
   map.on('mouseenter', 'fields-fill', () => { if (!S.drawing) map.getCanvas().style.cursor = 'pointer'; });
   map.on('mouseleave', 'fields-fill', () => { map.getCanvas().style.cursor = ''; });
@@ -113,6 +119,7 @@ document.querySelectorAll('#basemap button').forEach(b => b.onclick = () => {
 });
 
 function onMapClick(e) {
+  if (S.bedit) return;
   if (S.drawing) { S.drawing.pts.push([e.lngLat.lng, e.lngLat.lat]); renderDraw(); return; }
   if (S.sampling) { sampleAt(e.lngLat.lng, e.lngLat.lat); return; }
   const f = map.queryRenderedFeatures(e.point, { layers: ['fields-fill'] })[0];
@@ -297,7 +304,9 @@ function renderFieldInfo() {
     h += `<h2>Carnet de Champs</h2>` + (iv.length ? `<div class="list">${iv.slice(0, 20).map(i => `<div class="item"><div class="grow"><b>${esc(i.type || 'Intervention')}</b> <small style="display:inline">${esc(i.date ? frDate(i.date) : '')}</small><small>${esc([i.detail1, i.detail2, i.details, i.notes].filter(Boolean).join(' · '))}</small></div></div>`).join('')}</div>${iv.length > 20 ? `<p class="hint">${iv.length - 20} intervention(s) plus anciennes dans le Carnet.</p>` : ''}`
       : '<p class="hint">Aucune intervention saisie dans le Carnet pour ce champ.</p>');
   }
+  if (f) h += `<div class="row" style="margin-top:10px"><button class="btn ghost" id="btnBedit">Modifier le contour</button><button class="btn ghost" id="btnBexp">Boundary.txt pour AgOpenGPS</button></div><input type="file" id="inFieldTxt" accept=".txt" hidden>`;
   $('fieldInfo').innerHTML = h;
+  if (f) { $('btnBedit').onclick = startBedit; $('btnBexp').onclick = exportBoundary; $('inFieldTxt').onchange = onFieldTxt; }
 }
 
 // Lecture d'un ensemble de fichiers (dossier ou zip) → parcelles
@@ -313,14 +322,14 @@ async function importEntries(entries) {
   for (const [dir, files] of byDir) {
     k++; status(`Lecture des parcelles… ${k}/${byDir.size}`, k / byDir.size);
     const name = dir.split('/').pop() || 'Parcelle';
-    let rings = null, coverage = null, source = '';
+    let rings = null, coverage = null, source = '', aogOrigin = null;
     try {
       if (files['field.txt'] && files['boundary.txt']) {
         const sf = C.parseFieldTxt(await files['field.txt'].text());
         if (sf) {
           const plane = C.LocalPlane(sf.lat, sf.lon);
           const r = C.parseBoundaryTxt(await files['boundary.txt'].text(), plane);
-          if (r.length) { rings = r; source = 'AgOpenGPS'; }
+          if (r.length) { rings = r; source = 'AgOpenGPS'; aogOrigin = sf; }
           if (withCov && files['sections.txt'] && (files['sections.txt'].size || 0) < 15e6) {
             const cov = C.parseSectionsTxt(await files['sections.txt'].text(), plane, 30000);
             if (cov.length) coverage = cov;
@@ -333,7 +342,7 @@ async function importEntries(entries) {
       }
     } catch (err) { console.warn(dir, err); }
     if (!rings) { if (files['field.txt']) skipped++; continue; }
-    await saveField(name, rings, source, coverage); n++;
+    await saveField(name, rings, source, coverage, aogOrigin ? { aogOrigin } : undefined); n++;
   }
   status('');
   await loadFields();
@@ -343,7 +352,7 @@ async function saveField(name, rings, source, coverage, extra) {
   const id = slug(name);
   const old = await DB.get('fields', id);
   // un contour importé d'AgOpenGPS (Boundary.txt) prime sur le KML du Carnet
-  if (old && extra && extra.carnetId && /^AgOpenGPS$/.test(old.source)) { rings = old.rings; source = old.source; }
+  if (old && extra && extra.carnetId && /^(AgOpenGPS|Contour modifié)$/.test(old.source)) { rings = old.rings; source = old.source; }
   const g = C.makeGrid(rings, 10);
   const sameGeom = old && JSON.stringify(old.rings) === JSON.stringify(rings);
   if (old && !sameGeom) { // contour modifié : la grille change, on purge les couches dérivées
@@ -1874,6 +1883,127 @@ $('drawOk').onclick = async () => {
   S.zones.drawn.push({ target, rings });
   endDraw(); await saveZones(); showZones(); renderZones(); renderRx(); openTab('zones');
 };
+
+// ---------- Modification du contour d'une parcelle ----------
+// sommets déplaçables, points milieux pour en ajouter, mode suppression ; enregistrement dans le Carnet (GitHub)
+// et export Boundary.txt avec l'origine du champ AgOpenGPS (Field.txt) pour que les lignes de guidage restent en place
+const openRing = r => (r.length > 1 && r[0][0] === r[r.length - 1][0] && r[0][1] === r[r.length - 1][1]) ? r.slice(0, -1) : r.slice();
+function startBedit() {
+  if (!S.field) return;
+  S.bedit = { rings: S.field.rings.map(r => openRing(r).map(p => p.slice())), del: false, hist: [] };
+  $('beditbar').classList.add('on'); $('beditDel').classList.remove('on');
+  map.setLayoutProperty('grid', 'visibility', 'none');
+  if (window.innerWidth < 760) $('map').scrollIntoView({ behavior: 'smooth' });
+  const bb = C.bboxOf(S.field.rings); map.fitBounds([[bb[0], bb[1]], [bb[2], bb[3]]], { padding: { top: 70, bottom: 90, left: 40, right: 40 }, duration: 0 });
+  renderBedit();
+}
+function renderBedit() {
+  const E = S.bedit, feats = [];
+  if (E) {
+    feats.push({ type: 'Feature', properties: { k: 'poly' }, geometry: { type: 'Polygon', coordinates: E.rings.map(r => r.concat([r[0]])) } });
+    E.rings.forEach((r, ri) => r.forEach((p, i) => {
+      feats.push({ type: 'Feature', properties: { k: 'v', r: ri, i }, geometry: { type: 'Point', coordinates: p } });
+      const q = r[(i + 1) % r.length];
+      if (!E.del) feats.push({ type: 'Feature', properties: { k: 'm', r: ri, i }, geometry: { type: 'Point', coordinates: [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2] } });
+    }));
+    const ha = C.polygonAreaHa(E.rings.map(r => r.concat([r[0]])));
+    $('beditTxt').textContent = E.del ? 'Touchez un point pour le supprimer' : `Faites glisser un point · ${fmt(ha, 2)} ha`;
+  }
+  map.getSource('bedit').setData({ type: 'FeatureCollection', features: feats });
+}
+function beditDown(e) {
+  const E = S.bedit; if (!E || (e.points && e.points.length > 1)) return;
+  const f = e.features && e.features[0]; if (!f) return;
+  const { k, r, i } = f.properties;
+  e.preventDefault();
+  E.hist.push(JSON.stringify(E.rings));
+  if (E.del) {
+    if (k !== 'v') return;
+    if (E.rings[r].length <= 3) { E.hist.pop(); return flash('Un contour garde au moins 3 points.'); }
+    E.rings[r].splice(i, 1); renderBedit(); return;
+  }
+  let idx = i;
+  if (k === 'm') { idx = i + 1; E.rings[r].splice(idx, 0, [e.lngLat.lng, e.lngLat.lat]); }
+  map.dragPan.disable();
+  const move = ev => { E.rings[r][idx] = [ev.lngLat.lng, ev.lngLat.lat]; renderBedit(); };
+  const up = () => { map.off('mousemove', move); map.off('touchmove', move); map.dragPan.enable(); };
+  map.on('mousemove', move); map.on('touchmove', move); map.once('mouseup', up); map.once('touchend', up);
+}
+function endBedit() { S.bedit = null; $('beditbar').classList.remove('on'); renderBedit(); }
+$('beditDel').onclick = () => { if (!S.bedit) return; S.bedit.del = !S.bedit.del; $('beditDel').classList.toggle('on', S.bedit.del); renderBedit(); };
+$('beditUndo').onclick = () => { const E = S.bedit; if (E && E.hist.length) { E.rings = JSON.parse(E.hist.pop()); renderBedit(); } };
+$('beditCancel').onclick = endBedit;
+$('beditOk').onclick = async () => {
+  const E = S.bedit, f = S.field; if (!E || !f) return;
+  // même sens de parcours que le contour d'origine (AgOpenGPS y tient)
+  const signed = r => { let a = 0; for (let i = 0; i < r.length; i++) { const p = r[i], q = r[(i + 1) % r.length]; a += p[0] * q[1] - q[0] * p[1]; } return a; };
+  const rings = E.rings.map((r, ri) => { const o = f.rings[ri] ? openRing(f.rings[ri]) : r; const rr = Math.sign(signed(r)) === Math.sign(signed(o)) ? r : r.slice().reverse(); return C.closeRing(rr.map(p => [+p[0].toFixed(8), +p[1].toFixed(8)])); });
+  const ha = C.polygonAreaHa(rings);
+  if (!confirm(`Enregistrer le nouveau contour de ${f.name} ?\nSurface : ${fmt(f.areaHa, 2)} → ${fmt(ha, 2)} ha.\nLes images, biomasses, zones et cartes de modulation de cette parcelle seront à recalculer ; les cartes de rendement sont refaites sur le nouveau contour.`)) return;
+  status('Enregistrement du contour…');
+  const g = C.makeGrid(rings, 10), mask = C.gridMask(g, rings);
+  for (const x of await DB.byField('scenes', f.id)) await DB.del('scenes', x.key);
+  for (const x of await DB.byField('bio', f.id)) await DB.del('bio', x.key);
+  await DB.del('zones', f.id); await DB.del('rx', f.id);
+  for (const y of await DB.byField('yields', f.id)) {
+    if (!y.pts || y.pts.length < 60) { await DB.del('yields', y.id); continue; }
+    const pts = []; for (let i = 0; i < y.pts.length; i += 3) if (C.pointInPolygon(y.pts[i], y.pts[i + 1], rings)) pts.push({ lon: y.pts[i], lat: y.pts[i + 1], v: y.pts[i + 2] });
+    if (pts.length < 20) { await DB.del('yields', y.id); continue; }
+    y.grid = C.idwToGrid(pts, g, mask); y.mean = C.describe(y.grid).mean; y.layers = {}; y.layerGrids = {};
+    await DB.put('yields', y);
+  }
+  let src = 'Contour modifié', pushed = false;
+  if (f.carnetId && carnetCfg()) { try { await pushCarnetBoundary(f.carnetId, rings, ha); pushed = true; src = 'Carnet de Champs'; } catch (err) { console.warn(err); flash('Contour gardé ici, mais pas envoyé au Carnet : ' + err.message, 9000); } }
+  await DB.put('fields', Object.assign({}, f, { rings, areaHa: ha, g, source: src, edited: Date.now(), updated: Date.now() }));
+  endBedit(); status('');
+  await loadFields(); await selectField(f.id, true); await refreshBioAll();
+  flash(`Contour enregistré (${fmt(ha, 2)} ha)${pushed ? ' et envoyé au Carnet' : ''}. Pour AgOpenGPS : bouton « Boundary.txt pour AgOpenGPS ».`, 8000);
+};
+// le contour du Carnet est dans son fichier de données sur GitHub : [[lat, lon], …] par anneau
+async function pushCarnetBoundary(carnetId, rings, ha) {
+  const c = carnetCfg(), url = `https://api.github.com/repos/${c.repo}/contents/${c.path}`, H = { Authorization: 'Bearer ' + c.token, Accept: 'application/vnd.github+json' };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const r = await fetch(url + '?t=' + Date.now(), { headers: H, cache: 'no-store' }); if (!r.ok) throw new Error('lecture GitHub ' + r.status);
+    const meta = await r.json();
+    const raw = meta.content ? new TextDecoder().decode(unB64(meta.content.replace(/\n/g, ''))) : await (await fetch(url + '?t=' + Date.now(), { headers: Object.assign({}, H, { Accept: 'application/vnd.github.raw' }), cache: 'no-store' })).text();
+    const data = JSON.parse(raw), fl = data.fields && data.fields[carnetId];
+    if (!fl) throw new Error('champ introuvable dans le Carnet');
+    fl.boundary = rings.map(rg => openRing(rg).map(p => [p[1], p[0]])); fl.areaHa = +ha.toFixed(4);
+    const body = new TextEncoder().encode(JSON.stringify(data, null, 2)); let bin = ''; for (let i = 0; i < body.length; i += 0x8000) bin += String.fromCharCode.apply(null, body.subarray(i, i + 0x8000));
+    const p = await fetch(url, { method: 'PUT', headers: H, body: JSON.stringify({ message: `Carto Plaine : contour de ${fl.name || carnetId} modifié`, content: btoa(bin), sha: meta.sha }) });
+    if (p.ok) return;
+    if (p.status !== 409) throw new Error('écriture GitHub ' + p.status);
+  }
+  throw new Error('le Carnet a été modifié en même temps, réessayez');
+}
+// Boundary.txt d'AgOpenGPS : « $Boundary », puis pour chaque anneau : traversable (False), nombre de points,
+// « est,nord,cap » en mètres dans le plan local du champ (origine StartFix de Field.txt), cap en radians
+function boundaryTxt(rings, o) {
+  const P = C.LocalPlane(o.lat, o.lon), out = ['$Boundary'];
+  for (const rg of rings) {
+    const pts = openRing(rg).map(p => P.toLocal(p[1], p[0])), n = pts.length;
+    out.push('False', String(n));
+    for (let i = 0; i < n; i++) {
+      const a = pts[(i - 1 + n) % n], b = pts[(i + 1) % n];
+      let h = Math.atan2(b.e - a.e, b.n - a.n); if (h < 0) h += 2 * Math.PI;
+      out.push(`${pts[i].e.toFixed(3)},${pts[i].n.toFixed(3)},${h.toFixed(5)}`);
+    }
+  }
+  return out.join('\r\n') + '\r\n';
+}
+function exportBoundary() {
+  const f = S.field; if (!f) return;
+  if (!f.aogOrigin) { flash("Choisissez le fichier Field.txt de ce champ (dossier AgOpenGPS/Fields/…) : il donne l'origine du champ.", 8000); $('inFieldTxt').click(); return; }
+  const blob = new Blob([boundaryTxt(f.rings, f.aogOrigin)], { type: 'text/plain' }), a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = 'Boundary.txt'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  flash(`Boundary.txt prêt : remplacez celui du dossier du champ dans AgOpenGPS (gardez une copie de l'ancien), puis refaites la tournière.`, 9000);
+}
+async function onFieldTxt(e) {
+  const file = e.target.files[0]; e.target.value = ''; if (!file || !S.field) return;
+  const o = C.parseFieldTxt(await file.text()); if (!o) return flash('Field.txt illisible : ligne StartFix introuvable.');
+  const f = Object.assign({}, S.field, { aogOrigin: o }); await DB.put('fields', f); S.field = f; const k = S.fields.findIndex(x => x.id === f.id); if (k >= 0) S.fields[k] = f;
+  exportBoundary();
+}
 
 // ---------- Modulation ----------
 const RXU = { N: 'kg N/ha', SG: 'grains/ha', SK: 'kg/ha' };
