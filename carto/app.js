@@ -1108,6 +1108,132 @@ $('btnRefRun').onclick = async () => {
   flash(`${ok} parcelle(s) de référence calculée(s).${miss.length ? ` Pas d'image assez dégagée (± 10 jours) pour : ${miss.join(', ')}.` : ''}`, 9000);
 };
 
+// ---------- Export PDF des biomasses, parcelle par parcelle ----------
+function loadScript(src) { return new Promise((res, rej) => { const e = document.createElement('script'); e.src = src; e.onload = res; e.onerror = () => rej(new Error('chargement de ' + src)); document.head.appendChild(e); }); }
+// carte d'une parcelle sur un canevas : grille lissée, découpée au contour, échelle et nord
+function fieldMapCanvas(f, grid, colorFn, box) {
+  const g = f.g, Wm = (g.east - g.west) * g.mLon, Hm = (g.north - g.south) * g.mLat, sc = box / Math.max(Wm, Hm);
+  const W = Math.max(10, Math.round(Wm * sc)), H = Math.max(10, Math.round(Hm * sc)), pad = 34;
+  const cv = document.createElement('canvas'); cv.width = W + 2 * pad; cv.height = H + 2 * pad;
+  const ctx = cv.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
+  const small = document.createElement('canvas'); small.width = g.nx; small.height = g.ny;
+  const sx = small.getContext('2d'), im = sx.createImageData(g.nx, g.ny);
+  // pour le dessin seulement : les cellules vides du bord prennent la moyenne de leurs voisines (pas de liseré blanc)
+  let gv = Float64Array.from(grid, v => Number.isFinite(v) ? v : NaN);
+  for (let pass = 0; pass < 2; pass++) {
+    const nv = gv.slice();
+    for (let j = 0; j < g.ny; j++) for (let i = 0; i < g.nx; i++) {
+      const k = j * g.nx + i; if (Number.isFinite(gv[k])) continue;
+      let s0 = 0, n0 = 0;
+      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) { const ii = i + di, jj = j + dj; if (ii < 0 || jj < 0 || ii >= g.nx || jj >= g.ny) continue; const v = gv[jj * g.nx + ii]; if (Number.isFinite(v)) { s0 += v; n0++; } }
+      if (n0) nv[k] = s0 / n0;
+    }
+    gv = nv;
+  }
+  for (let k = 0; k < g.nx * g.ny; k++) { const c = Number.isFinite(gv[k]) ? colorFn(gv[k]) : null; if (!c) continue; im.data.set([c[0], c[1], c[2], 255], k * 4); }
+  sx.putImageData(im, 0, 0);
+  const P = (lon, lat) => [pad + (lon - g.west) * g.mLon * sc, pad + (g.north - lat) * g.mLat * sc];
+  const path = () => { ctx.beginPath(); for (const r of f.rings) r.forEach((q, i) => { const [x, y] = P(q[0], q[1]); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); ctx.closePath(); };
+  ctx.save(); path(); ctx.fillStyle = '#e8e8e8'; ctx.fill('evenodd'); ctx.clip('evenodd');
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high'; ctx.drawImage(small, pad, pad, g.nx * g.cell * sc, g.ny * g.cell * sc); ctx.restore();
+  path(); ctx.strokeStyle = '#333'; ctx.lineWidth = 2; ctx.stroke();
+  // échelle (100, 200 ou 500 m) et nord
+  const L = [50, 100, 200, 500, 1000].find(m => m * sc >= cv.width * 0.18) || 1000, x0 = pad, y0 = cv.height - 12;
+  ctx.fillStyle = '#333'; ctx.fillRect(x0, y0 - 4, L * sc, 4); ctx.font = '13px sans-serif'; ctx.fillText(`${L} m`, x0 + L * sc + 6, y0);
+  ctx.beginPath(); ctx.moveTo(cv.width - 18, 8); ctx.lineTo(cv.width - 24, 24); ctx.lineTo(cv.width - 12, 24); ctx.closePath(); ctx.fill(); ctx.fillText('N', cv.width - 22, 38);
+  return cv;
+}
+$('btnBioPdf').onclick = async () => {
+  const camp = bioCamp(), stage = bioStage(), crop = bioCrop(), BC = BCROP[crop], unitPref = bioUnit();
+  if (BC.spring) return flash("Pas de biomasse d'ouverture du bilan pour une culture de printemps.");
+  const btn = $('btnBioPdf'); btn.disabled = true;
+  try {
+    status('Préparation du PDF…');
+    if (!window.jspdf) await loadScript('lib/jspdf.umd.min.js');
+    await refreshBioAll();
+    const items = [];
+    for (const b of S.bioAll || []) {
+      if (b.camp !== camp || b.stage !== stage || bCrop(b) !== crop) continue;
+      const f = S.fields.find(x => x.id === b.fieldId); if (!f || !f.g) continue;
+      const cal = bioCalOf(b, unitPref);
+      const idx = b.index || 'lai';
+      const bio = cal ? bioGrid(b, cal) : b[idx], nG = cal ? nGrid(b, cal) : null;
+      const d = C.describe(bio), dn = nG ? C.describe(nG) : null, ha = f.g.cell * f.g.cell / 1e4 * d.n;
+      items.push({ f, b, cal, idx, bio, nG, d, dn, ha });
+    }
+    if (!items.length) { status(''); btn.disabled = false; return flash(`Aucune parcelle de ${BC.label.toLowerCase()} calculée en ${STAGE[stage]} ${camp - 1}–${camp}.`, 7000); }
+    items.sort((p, q) => p.f.name.localeCompare(q.f.name, 'fr'));
+    const calOk = items.some(it => it.cal), U = BUNIT[(items.find(it => it.cal) || {}).cal?.unit || unitPref];
+    // échelle commune à toutes les parcelles (5–95 %) pour pouvoir les comparer
+    const all = []; for (const it of items) if (!calOk || it.cal) for (const v of it.bio) if (Number.isFinite(v)) all.push(v);
+    all.sort((p, q) => p - q);
+    const lo = all[Math.floor(all.length * 0.05)] ?? 0, hi = Math.max(all[Math.floor(all.length * 0.95)] ?? 1, lo + 0.05);
+    const colorFn = v => C.relColor((v - lo) / (hi - lo));
+    const unitTxt = calOk ? U.short : IDX[items[0].idx].label, dd = calOk ? U.d : IDX[items[0].idx].d;
+
+    const { jsPDF } = window.jspdf, doc = new jsPDF({ unit: 'mm', format: 'a4' });
+    // police standard du PDF : « ² » n'y est pas, on écrit m2 et R2
+    const T0 = doc.text.bind(doc), clean = t => Array.isArray(t) ? t.map(clean) : String(t).replace(/²/g, '2').replace(/\u202f|\u00a0/g, ' ');
+    doc.text = (t, ...a) => T0(clean(t), ...a);
+    const PW = 210, M = 14, title = `${calOk ? 'Biomasse et azote absorbé' : 'Indice de végétation'} – ${BC.label} – ${STAGE[stage]} ${camp - 1}–${camp}`;
+    const footer = () => { const n = doc.getNumberOfPages(); for (let i = 1; i <= n; i++) { doc.setPage(i); doc.setFontSize(8); doc.setTextColor(120); doc.text(`Carto Plaine · images Sentinel-2 (Copernicus) · export du ${new Date().toLocaleDateString('fr-FR')}`, M, 290); doc.text(`${i} / ${n}`, PW - M, 290, { align: 'right' }); } };
+    const legend = (x, y, w) => {
+      for (let i = 0; i < 50; i++) { const c = colorFn(lo + (hi - lo) * i / 49); doc.setFillColor(c[0], c[1], c[2]); doc.rect(x + w * i / 50, y, w / 50 + 0.2, 4, 'F'); }
+      doc.setFontSize(8); doc.setTextColor(60); doc.text(fmt(lo, dd), x, y + 8); doc.text(fmt(hi, dd), x + w, y + 8, { align: 'right' }); doc.text(unitTxt, x + w / 2, y + 8, { align: 'center' });
+    };
+    // page de synthèse
+    doc.setFontSize(15); doc.setTextColor(20); doc.text(title, M, 20, { maxWidth: PW - 2 * M });
+    doc.setFontSize(9); doc.setTextColor(70);
+    const c0 = (items.find(it => it.cal) || {}).cal;
+    const calTxt = c0 ? `Calage : ${c0.n} points${c0.from ? ` (campagne ${c0.from - 1}–${c0.from})` : ''}, R² ${fmt(c0.r2, 2)}, erreur moyenne ± ${fmt(c0.rmse, 2)} ${U.short}. Biomasse = ${fmt(c0.a, 3)} + ${fmt(c0.b, 3)} × ${IDX[c0.index].label}. Azote absorbé : ${nMethod(crop, c0.unit, stage)}.`
+      : `Pas de calage : les valeurs sont l'indice ${IDX[items[0].idx].label} brut, utile pour comparer les zones mais pas en kg/m².`;
+    doc.text(doc.splitTextToSize(calTxt, PW - 2 * M), M, 28);
+    const head = calOk ? ['Parcelle', 'Surface', 'Image', 'Visible', 'Biomasse', 'N absorbé', 'N selon zones'] : ['Parcelle', 'Surface', 'Image', 'Visible', IDX[items[0].idx].label, 'Plage 5–95 %', ''];
+    const head2 = calOk ? ['', 'ha', '', '', U.short, 'kg N/ha', 'kg N/ha'] : ['', 'ha', '', '', 'moyen', '', ''];
+    const cx = [M, 78, 96, 120, 138, 162, 182];
+    let y = 44; doc.setFontSize(8.5); doc.setTextColor(20); doc.setFont(undefined, 'bold');
+    head.forEach((h, i) => doc.text(h, cx[i], y)); doc.setFont(undefined, 'normal'); doc.setTextColor(110); head2.forEach((h, i) => doc.text(h, cx[i], y + 4)); doc.setTextColor(20);
+    y += 4; doc.setDrawColor(180); doc.line(M, y + 1.5, PW - M, y + 1.5); y += 6;
+    let sw = 0, sb = 0, sn = 0;
+    for (const it of items) {
+      if (y > 272) { doc.addPage(); y = 20; }
+      const row = calOk && it.cal ? [it.f.name, fmt(it.ha, 2), frDate(it.b.date), `${Math.round(it.b.valid * 100)} %`, fmt(it.d.mean, dd), fmt(it.dn.mean, 0), `${fmt(it.dn.p5, 0)}–${fmt(it.dn.p95, 0)}`]
+        : [it.f.name, fmt(it.ha, 2), frDate(it.b.date), `${Math.round(it.b.valid * 100)} %`, fmt(it.d.mean, dd), `${fmt(it.d.p5, dd)}–${fmt(it.d.p95, dd)}`, ''];
+      row.forEach((v, i) => doc.text(String(v), cx[i], y, i === 0 ? { maxWidth: 60 } : undefined)); y += 5.5;
+      if (it.cal) { sw += it.ha; sb += it.d.mean * it.ha; sn += it.dn.mean * it.ha; }
+    }
+    if (calOk && sw) { doc.line(M, y - 3.5, PW - M, y - 3.5); doc.setFont(undefined, 'bold'); doc.text('Moyenne pondérée', M, y + 1); doc.text(fmt(sw, 2), cx[1], y + 1); doc.text(fmt(sb / sw, dd), cx[4], y + 1); doc.text(fmt(sn / sw, 0), cx[5], y + 1); doc.setFont(undefined, 'normal'); y += 6; }
+    // une demi-page par parcelle
+    let slot = 2;
+    for (const it of items) {
+      if (slot === 2) { doc.addPage(); slot = 0; }
+      const top = slot === 0 ? 16 : 150; slot++;
+      doc.setFontSize(12); doc.setTextColor(20); doc.setFont(undefined, 'bold'); doc.text(it.f.name, M, top); doc.setFont(undefined, 'normal');
+      doc.setFontSize(8.5); doc.setTextColor(80); doc.text(`${fmt(it.ha, 2)} ha · image Sentinel-2 du ${frDate(it.b.date)} · ${Math.round(it.b.valid * 100)} % de la parcelle visible`, M, top + 5);
+      const cv = fieldMapCanvas(it.f, it.bio, colorFn, 560), r = cv.height / cv.width, mw = Math.min(110, 112 / r), mh = mw * r;
+      doc.addImage(cv.toDataURL('image/png'), 'PNG', M, top + 8, mw, mh);
+      const X = M + 118; let yy = top + 14;
+      const kpi = (label, val) => { doc.setFontSize(8.5); doc.setTextColor(90); doc.text(label, X, yy); doc.setFontSize(13); doc.setTextColor(20); doc.text(val, X, yy + 6); yy += 14; };
+      if (it.cal) {
+        if (it.cal.unit !== 'n') kpi(`Biomasse moyenne (${U.short})`, fmt(it.d.mean, dd));
+        kpi('Azote absorbé moyen', `${fmt(it.dn.mean, 0)} kg N/ha`);
+        kpi('Azote selon les zones (5–95 %)', `${fmt(it.dn.p5, 0)} – ${fmt(it.dn.p95, 0)} kg N/ha`);
+        kpi('Hétérogénéité (CV)', `${fmt(it.d.cv * 100, 0)} %`);
+      } else { kpi(`${IDX[it.idx].label} moyen`, fmt(it.d.mean, dd)); kpi('Plage (5–95 %)', `${fmt(it.d.p5, dd)} – ${fmt(it.d.p95, dd)}`); }
+      // répartition de la surface en 5 classes de l'échelle commune
+      const cls = [0, 0, 0, 0, 0]; let tot = 0;
+      for (const v of it.bio) if (Number.isFinite(v)) { cls[Math.max(0, Math.min(4, Math.floor((v - lo) / (hi - lo) * 5)))]++; tot++; }
+      doc.setFontSize(8.5); doc.setTextColor(90); doc.text('Répartition de la surface', X, yy); yy += 3;
+      cls.forEach((n, i) => { const c = colorFn(lo + (hi - lo) * (i + 0.5) / 5), w = tot ? 50 * n / tot : 0; doc.setFillColor(c[0], c[1], c[2]); doc.rect(X, yy, Math.max(w, 0.3), 3.6, 'F'); doc.setTextColor(60); doc.setFontSize(7.5); doc.text(`${tot ? Math.round(100 * n / tot) : 0} %`, X + w + 2, yy + 3); yy += 5; });
+      legend(X, yy + 3, 60);
+    }
+    footer();
+    doc.save(`biomasse-${crop}-${stage === 'EH' ? 'entree' : 'sortie'}-hiver-${camp - 1}-${camp}.pdf`);
+    status(''); flash(`PDF exporté : ${items.length} parcelle(s).`);
+  } catch (err) { status(''); flash('Export PDF impossible : ' + err.message, 8000); console.error(err); }
+  btn.disabled = false;
+};
+
 // céréales : valeur de référence sans pesée, selon le nombre de talles primaires
 async function renderTalles() {
   let v = ''; try { const m = await DB.get('meta', `talles|${S.field.id}|${bioCamp()}|${bioStage()}`); v = m ? m.v : ''; } catch (e) {}
