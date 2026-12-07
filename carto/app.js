@@ -987,8 +987,10 @@ function bioCalOf(b, unitPref) {
   const c = BCROP[bCrop(b)]; if (!c || !c.units) return null;
   const order = unitPref ? [unitPref, ...c.units.filter(u => u !== unitPref)] : c.units;
   for (const u of order) { const cal = bioCal(b.camp, b.stage, idxOf(b), bCrop(b), u); if (cal) return cal; }
-  return null;
+  return manualFm(b);
 }
+// fin montaison sans calage : si la dose moyenne est saisie, la carte module quand même autour d'elle (pente des cartes Farmstar)
+function manualFm(b) { return b && b.stage === 'FM' && Number.isFinite(b.doseMoy) ? { unit: 'dose', index: 'lai', crop: bCrop(b), stage: 'FM', camp: b.camp, a: NaN, b: NaN, n: 0, r2: NaN, rmse: NaN, manual: true } : null; }
 function nGrid(b, cal) { const g = bioGrid(b, cal); for (let k = 0; k < g.length; k++) if (Number.isFinite(g[k])) g[k] = nOf(cal.crop, cal.unit, cal.stage, g[k]); return g; }
 function bioGrid(b, cal) {
   const src = b[cal.index]; if (!src) return new Float32Array(0);
@@ -1014,7 +1016,7 @@ async function refreshBioAll() { S.bioAll = await DB.all('bio'); }
 function showBio() {
   if (!S.field || !document.querySelector('#tab-biomasse.on')) return;
   const b = curBio(); if (!b) { hideGrid(); return; }
-  const idx = idxOf(b), cal = bioCal(b.camp, b.stage, idx, bCrop(b), bioUnit());
+  const idx = idxOf(b), cal = bioCal(b.camp, b.stage, idx, bCrop(b), bioUnit()) || manualFm(b);
   if (cal) {
     if (cal.unit === 'dose') {
       const grid = bioGrid(b, cal), d = C.describe(grid), lo = Math.floor(Math.min(d.p5, 30) / 10) * 10, hi = Math.max(lo + 20, Math.ceil(d.p95 / 10) * 10), fn = v => C.relColor(1 - (v - lo) / (hi - lo));
@@ -1077,12 +1079,13 @@ function renderBio() {
       ? `<p class="hint">Dose (kg N/ha) = ${fmt(cal.a, 1)} ${cal.b < 0 ? '−' : '+'} ${fmt(Math.abs(cal.b), 1)} × ${esc(IDX[idx].label)}, plus l'écart de la variété${Number.isFinite(cal.r2line) ? ` (R² sans les variétés : ${fmt(cal.r2line, 2)})` : ''}.</p>${cal.vOff && Object.keys(cal.vOff).length ? `<div class="scroll"><table><thead><tr><th>Variété</th><th>Écart (kg N/ha)</th></tr></thead><tbody>${Object.entries(cal.vOff).sort((p, q) => p[1] - q[1]).map(([v, o]) => `<tr><td>${esc(v)}</td><td>${o >= 0 ? '+' : ''}${fmt(o, 0)}</td></tr>`).join('')}</tbody></table></div>` : ''}${cal.r2 < 0.5 ? '<p class="hint"><b class="neg">Relation faible : essayez un autre indice, ou ajoutez des références.</b></p>' : ''}`
       : `<p class="hint">${unit === 'n' ? 'Azote absorbé' : 'Biomasse'} (${esc(U.short)}) = ${fmt(cal.a, 3)} + ${fmt(cal.b, 3)} × ${esc(IDX[idx].label)}.${cal.r2 < 0.5 ? ' <b class="neg">Relation faible : ajoutez des pesées dans des zones contrastées ou essayez un autre indice.</b>' : ''}</p>`}`
     : `<p class="hint">Il faut au moins 3 pesées ou références sur des parcelles qui ont une image pour ce stade (${pairs.length} pour l'instant). En attendant, la carte montre l'indice brut : il donne déjà les zones relatives.</p>`;
-  if (b && cal && unit === 'dose') {
-    const g0 = bioGrid(b, cal), d = C.describe(g0), r10 = v => Math.round(v / 10) * 10;
+  const calB = cal || (unit === 'dose' ? manualFm(b) : null);
+  if (b && calB && unit === 'dose') {
+    const cal = calB, g0 = bioGrid(b, cal), d = C.describe(g0), r10 = v => Math.round(v / 10) * 10;
     const voff = cal.vOff && b.variety ? cal.vOff[b.variety] : undefined;
     $('bioRes').innerHTML = `<div class="kpi"><div><b>${fmt(r10(d.mean), 0)}</b><span>kg N/ha conseillés (moyenne)</span></div><div><b>${fmt(r10(d.p5), 0)}–${fmt(r10(d.p95), 0)}</b><span>kg N/ha selon les zones</span></div><div><b>${fmt(d.cv * 100, 0)} %</b><span>hétérogénéité</span></div></div>
       <p class="hint">Dose moyenne ${Number.isFinite(b.doseMoy) ? `<b>fixée à ${fmt(b.doseMoy, 0)}</b>` : `estimée à ${fmt(fmDose(b, cal), 0)} (± ${fmt(cal.rmse, 0)})`} kg N/ha ; la carte module autour de cette dose selon la biomasse (zones plus fournies : moins d'azote ; sol nu : 0).</p>
-      <p class="hint">${b.variety ? (voff !== undefined ? `Variété ${esc(b.variety)} : ${voff >= 0 ? '+' : ''}${fmt(voff, 0)} kg N/ha par rapport à la moyenne des variétés.` : `Variété ${esc(b.variety)} absente des références : pas de correction variétale.`) : '<b>Indiquez la variété</b> pour corriger la dose.'} Le conseil ne vaut que sans apport d'azote dans les 20 jours avant l'image et après au moins 15 mm de pluie depuis le dernier apport.</p>
+      <p class="hint">${cal.manual ? 'Pas encore de calage : la dose saisie est modulée selon la biomasse, sans correction variétale.' : b.variety ? (voff !== undefined ? `Variété ${esc(b.variety)} : ${voff >= 0 ? '+' : ''}${fmt(voff, 0)} kg N/ha par rapport à la moyenne des variétés.` : `Variété ${esc(b.variety)} absente des références : pas de correction variétale.`) : '<b>Indiquez la variété</b> pour corriger la dose.'} Le conseil ne vaut que sans apport d'azote dans les 20 jours avant l'image et après au moins 15 mm de pluie depuis le dernier apport.</p>
       <button class="btn" id="btnFmRx">Préparer la modulation</button>`;
     $('btnFmRx').onclick = () => rxFromGrid(g0, `Azote fin montaison ${camp}`, 10, 0, 150);
   } else if (b && cal && !BC.spring) {
@@ -1095,6 +1098,8 @@ function renderBio() {
   const src = cal ? [cal.from ? `campagne ${cal.from - 1}–${cal.from}` : null, (S.refs || []).some(r => r.camp === (cal.from || camp) && r.stage === stage) ? 'références' : null, S.samples.some(x => x.camp === (cal.from || camp) && x.stage === stage) ? 'pesées' : null].filter(Boolean).join(', ') : '';
   $('bioCalLine').innerHTML = BC.spring ? '' : cal
     ? `Calage : ${cal.n} points${src ? ` (${esc(src)})` : ''}, R² ${fmt(cal.r2, 2)}, ± ${fmt(cal.rmse, U.d ? 2 : 0)} ${esc(U.short)}. <button class="linkbtn" data-open="reglages">Réglages</button>`
+    : stage === 'FM' ? (b && Number.isFinite(b.doseMoy) ? `Pas de calage fin montaison : la carte module autour de la dose saisie. <button class="linkbtn" data-open="reglages">Caler avec les références</button>`
+      : `<b>Pas de calage fin montaison</b> : saisissez ci-dessus la dose moyenne de la parcelle (celle de votre bilan) pour obtenir la carte de dose, ou calculez les références Farmstar des années passées. <button class="linkbtn" data-open="reglages">Réglages</button>`)
     : `Pas encore de calage : la carte montre le ${esc(IDX[idx].label)} brut, qui donne déjà les zones relatives. <button class="linkbtn" data-open="reglages">Caler la biomasse</button>`;
   renderRefs();
   renderBioSum();
