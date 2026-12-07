@@ -1760,7 +1760,7 @@ function layersOfField() {
   for (const b of (S.bio || []).slice().sort((p, q) => q.date.localeCompare(p.date))) {
     const cal = bioCalOf(b);
     if (cal) {
-      if (cal.unit === 'dose') L.push({ id: 'b:' + b.key, label: `Dose azote ${STAGE[b.stage]} ${b.camp} (kg N/ha)`, grid: bioGrid(b, cal), kind: 'bio', d: 0 });
+      if (cal.unit === 'dose') L.push({ id: 'b:' + b.key, label: `Dose azote ${STAGE[b.stage]} ${b.camp} (kg N/ha)`, grid: bioGrid(b, cal), kind: 'bio', d: 0, inv: true });
       else {
         if (cal.unit !== 'n') L.push({ id: 'b:' + b.key, label: `Biomasse ${STAGE[b.stage]} ${b.camp} (${BUNIT[cal.unit].short})`, grid: bioGrid(b, cal), kind: 'bio', d: BUNIT[cal.unit].d });
         L.push({ id: 'n:' + b.key, label: `Azote absorbé ${STAGE[b.stage]} ${b.camp} (kg N/ha)`, grid: nGrid(b, cal), kind: 'bio', d: 0 });
@@ -2004,6 +2004,126 @@ async function onFieldTxt(e) {
   const f = Object.assign({}, S.field, { aogOrigin: o }); await DB.put('fields', f); S.field = f; const k = S.fields.findIndex(x => x.id === f.id); if (k >= 0) S.fields[k] = f;
   exportBoundary();
 }
+
+// ---------- Comparer deux cartes côte à côte ----------
+// deux cartes synchronisées (déplacement, zoom), chacune avec sa couche ; sous le pointeur, la valeur des deux couches
+const CMP = { maps: [], layers: [], sync: false };
+function cmpLayers() {
+  const L = layersOfField();
+  if (S.zones) { const z = composeZones(S.zones), defs = zoneDefs(S.zones); L.push({ id: 'z', label: 'Zones de la parcelle', grid: Float32Array.from(z, (v, k) => S.mask[k] ? v : NaN), kind: 'zones', d: 0, defs }); }
+  if (S.rx && S.zones && S.rx.doses) { const z = composeZones(S.zones); L.push({ id: 'rx', label: `Modulation ${S.rx.name || ''} (${RXU[S.rx.type] || 'dose'})`, grid: Float32Array.from(z, (v, k) => S.mask[k] ? (Number.isFinite(+S.rx.doses[v]) ? +S.rx.doses[v] : (S.rx.def ?? NaN)) : NaN), kind: 'rx', d: 0 }); }
+  return L;
+}
+function cmpColor(l) {
+  if (l.kind === 'zones') { const m = new Map(l.defs.map(d => [d.id, d.color])); return { fn: v => m.get(v) || [190, 190, 190], lo: 0, hi: 0 }; }
+  const d = C.describe(l.grid), lo = d.p5, hi = d.p95 > d.p5 ? d.p95 : d.p5 + 1e-6, inv = l.inv || l.kind === 'rx';
+  return { fn: v => C.relColor(inv ? 1 - (v - lo) / (hi - lo) : (v - lo) / (hi - lo)), lo, hi };
+}
+function cmpRender(side) {
+  const m = CMP.maps[side], sel = $(side ? 'cmpSelB' : 'cmpSelA'), l = CMP.layers.find(x => x.id === sel.value), g = S.g;
+  if (!m || !l) return;
+  const { fn, lo, hi } = cmpColor(l), cv = document.createElement('canvas'); cv.width = g.nx; cv.height = g.ny;
+  const ctx = cv.getContext('2d'), im = ctx.createImageData(g.nx, g.ny);
+  for (let k = 0; k < g.nx * g.ny; k++) { const v = l.grid[k]; if (!Number.isFinite(v) || !S.mask[k]) continue; const c = fn(v); if (c) im.data.set([c[0], c[1], c[2], 235], k * 4); }
+  ctx.putImageData(im, 0, 0);
+  const coords = [[g.west, g.north], [g.east, g.north], [g.east, g.south], [g.west, g.south]];
+  if (m.getSource('g')) m.getSource('g').updateImage({ url: cv.toDataURL(), coordinates: coords });
+  else { m.addSource('g', { type: 'image', url: cv.toDataURL(), coordinates: coords }); m.addLayer({ id: 'g', type: 'raster', source: 'g', paint: { 'raster-opacity': 0.92, 'raster-resampling': l.kind === 'zones' || l.kind === 'rx' ? 'nearest' : 'linear', 'raster-fade-duration': 0 } }, 'outline'); }
+  m.setPaintProperty('g', 'raster-resampling', l.kind === 'zones' || l.kind === 'rx' ? 'nearest' : 'linear');
+  $(side ? 'cmpLegB' : 'cmpLegA').innerHTML = l.kind === 'zones' ? l.defs.map(d => `<span style="display:inline-flex;align-items:center;gap:4px;margin-right:10px"><i style="width:10px;height:10px;border-radius:2px;background:rgb(${d.color})"></i>${esc(d.name)}</span>`).join('')
+    : `<div class="ramp" style="background:linear-gradient(90deg,${[0, .25, .5, .75, 1].map(t => `rgb(${fn(lo + (hi - lo) * t)})`).join(',')})"></div><div class="ends"><span>${fmt(lo, l.d)}</span><span>${fmt(hi, l.d)}</span></div>`;
+}
+function cmpProbe(lngLat) {
+  const g = S.g, i = Math.floor((lngLat.lng - g.west) / g.dLon), j = Math.floor((g.north - lngLat.lat) / g.dLat), k = j * g.nx + i;
+  const inside = i >= 0 && j >= 0 && i < g.nx && j < g.ny && S.mask[k];
+  const pt = inside ? { type: 'FeatureCollection', features: [{ type: 'Feature', geometry: { type: 'Point', coordinates: [lngLat.lng, lngLat.lat] } }] } : EMPTY;
+  CMP.maps.forEach(m => m.getSource('pt') && m.getSource('pt').setData(pt));
+  if (!inside) { $('cmpRead').innerHTML = 'Hors de la parcelle.'; return; }
+  const val = side => { const l = CMP.layers.find(x => x.id === $(side ? 'cmpSelB' : 'cmpSelA').value); if (!l) return '–'; const v = l.grid[k];
+    if (l.kind === 'zones') { const d = l.defs.find(x => x.id === v); return d ? esc(d.name) : '–'; }
+    return Number.isFinite(v) ? fmt(v, l.d) : '–'; };
+  const nm = side => { const l = CMP.layers.find(x => x.id === $(side ? 'cmpSelB' : 'cmpSelA').value); return l ? esc(l.label) : ''; };
+  $('cmpRead').innerHTML = `<div>${nm(0)} : <b>${val(0)}</b></div><div>${nm(1)} : <b>${val(1)}</b></div>`;
+}
+function cmpMap(el) {
+  const m = new maplibregl.Map({ container: el, style: { version: 8, sources: { ortho: map.getStyle().sources.ortho }, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#dfe6da' } }, { id: 'ortho', type: 'raster', source: 'ortho' }] }, center: map.getCenter(), zoom: map.getZoom(), attributionControl: false });
+  m.on('load', () => {
+    m.addSource('outline', { type: 'geojson', data: { type: 'Feature', geometry: { type: 'Polygon', coordinates: S.field.rings } } });
+    m.addLayer({ id: 'outline', type: 'line', source: 'outline', paint: { 'line-color': '#e0a526', 'line-width': 2 } });
+    m.addSource('zone', { type: 'geojson', data: cmpZoneData() });
+    m.addLayer({ id: 'zone-fill', type: 'fill', source: 'zone', filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'fill-color': '#2b6cb0', 'fill-opacity': 0.18 } });
+    m.addLayer({ id: 'zone-line', type: 'line', source: 'zone', filter: ['!=', ['geometry-type'], 'Point'], paint: { 'line-color': '#1d4ed8', 'line-width': 2.5, 'line-dasharray': [2, 1] } });
+    m.addLayer({ id: 'zone-pt', type: 'circle', source: 'zone', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-radius': 4, 'circle-color': '#fff', 'circle-stroke-color': '#1d4ed8', 'circle-stroke-width': 2 } });
+    m.addSource('pt', { type: 'geojson', data: EMPTY });
+    m.addLayer({ id: 'pt', type: 'circle', source: 'pt', paint: { 'circle-radius': 7, 'circle-color': 'rgba(0,0,0,0)', 'circle-stroke-color': '#111', 'circle-stroke-width': 2.5 } });
+    cmpRender(CMP.maps.indexOf(m));
+  });
+  m.on('move', () => { if (CMP.sync) return; CMP.sync = true; const o = CMP.maps.find(x => x !== m); if (o) o.jumpTo({ center: m.getCenter(), zoom: m.getZoom(), bearing: m.getBearing() }); CMP.sync = false; });
+  m.on('mousemove', e => cmpProbe(e.lngLat));
+  m.on('click', e => { if (CMP.drawing) { CMP.zone.push([e.lngLat.lng, e.lngLat.lat]); cmpZoneShow(); return; } cmpProbe(e.lngLat); });
+  m.on('dblclick', e => { if (CMP.drawing) { e.preventDefault(); cmpZoneEnd(); } });
+  return m;
+}
+$('btnCmp').onclick = () => {
+  if (!S.field) return flash("Choisissez d'abord une parcelle.");
+  CMP.layers = cmpLayers();
+  if (CMP.layers.length < 1) return flash('Pas encore de carte pour cette parcelle : calculez une image, une biomasse ou importez un rendement.', 7000);
+  const opts = CMP.layers.map(l => `<option value="${esc(l.id)}">${esc(l.label)}</option>`).join('');
+  $('cmpSelA').innerHTML = opts; $('cmpSelB').innerHTML = opts;
+  const prefA = CMP.layers.find(l => l.kind === 'bio') || CMP.layers[0], prefB = CMP.layers.find(l => l.kind === 'yield') || CMP.layers.find(l => l !== prefA) || prefA;
+  $('cmpSelA').value = prefA.id; $('cmpSelB').value = prefB.id;
+  $('cmpTitle').textContent = `Comparer · ${S.field.name}`;
+  $('cmp').hidden = false;
+  CMP.maps.forEach(m => m.remove()); CMP.maps = [];
+  CMP.maps = [cmpMap('cmpMapA'), cmpMap('cmpMapB')];
+  const b = C.bboxOf(S.field.rings); CMP.maps.forEach(m => m.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: 20, duration: 0 }));
+  $('cmpRead').textContent = 'Passez le pointeur sur une carte (sur téléphone : touchez-la).';
+  CMP.zone = []; CMP.drawing = false; $('cmpDraw').classList.remove('on'); $('cmpDrawOk').hidden = true; $('cmpDrawClear').hidden = true; $('cmpZone').hidden = true;
+};
+// zone dessinée : reproduite sur les deux cartes, avec les statistiques de chaque couche dans la zone
+CMP.zone = []; CMP.drawing = false;
+function cmpZoneData() {
+  const p = CMP.zone || [], f = p.map(c => ({ type: 'Feature', geometry: { type: 'Point', coordinates: c } }));
+  if (p.length >= 3) f.unshift({ type: 'Feature', geometry: { type: 'Polygon', coordinates: [p.concat([p[0]])] } });
+  else if (p.length === 2) f.unshift({ type: 'Feature', geometry: { type: 'LineString', coordinates: p } });
+  return { type: 'FeatureCollection', features: CMP.drawing ? f : f.filter(x => x.geometry.type !== 'Point') };
+}
+function cmpZoneShow() {
+  CMP.maps.forEach(m => m.getSource('zone') && m.getSource('zone').setData(cmpZoneData()));
+  $('cmpDrawOk').disabled = CMP.zone.length < 3;
+  if (CMP.drawing) $('cmpRead').textContent = CMP.zone.length < 3 ? `Touchez la carte pour placer les points de la zone (${CMP.zone.length}/3 minimum), puis « Terminer la zone ».` : `${CMP.zone.length} points · « Terminer la zone » ou double-clic.`;
+}
+function cmpZoneStats() {
+  const ring = C.closeRing(CMP.zone.slice()), g = S.g, inZ = [];
+  for (let j = 0; j < g.ny; j++) for (let i = 0; i < g.nx; i++) { const k = j * g.nx + i; if (!S.mask[k]) continue; const c = C.cellCenter(g, i, j); if (C.pointInPolygon(c[0], c[1], [ring])) inZ.push(k); }
+  if (!inZ.length) { $('cmpZone').hidden = false; $('cmpZone').innerHTML = 'La zone ne recouvre pas la parcelle.'; return; }
+  const ha = inZ.length * g.cell * g.cell / 1e4;
+  const row = side => {
+    const l = CMP.layers.find(x => x.id === $(side ? 'cmpSelB' : 'cmpSelA').value); if (!l) return '';
+    if (l.kind === 'zones') { const cnt = new Map(); for (const k of inZ) cnt.set(l.grid[k], (cnt.get(l.grid[k]) || 0) + 1); return `<tr><td>${esc(l.label)}</td><td colspan="3">${[...cnt].sort((a, b) => b[1] - a[1]).map(([v, n]) => { const d = l.defs.find(x => x.id === v); return `${esc(d ? d.name : '?')} ${Math.round(100 * n / inZ.length)} %`; }).join(' · ')}</td></tr>`; }
+    const z = C.describe(Float32Array.from(inZ, k => l.grid[k])), all = C.describe(l.grid), dif = z.mean - all.mean;
+    return `<tr><td>${esc(l.label)}</td><td><b>${fmt(z.mean, l.d)}</b></td><td>${fmt(z.p5, l.d)}–${fmt(z.p95, l.d)}</td><td>${fmt(all.mean, l.d)} (${dif >= 0 ? '+' : ''}${fmt(all.mean ? 100 * dif / all.mean : 0, 0)} %)</td></tr>`;
+  };
+  $('cmpZone').hidden = false;
+  $('cmpZone').innerHTML = `<b>Zone dessinée · ${fmt(ha, 2)} ha</b> (${fmt(100 * inZ.length / S.mask.reduce((a, b) => a + b, 0), 0)} % de la parcelle)<table><tr><th>Carte</th><th>Moyenne zone</th><th>Plage 5–95 %</th><th>Moyenne parcelle (écart)</th></tr>${row(0)}${row(1)}</table>`;
+}
+function cmpZoneEnd() {
+  if (CMP.zone.length < 3) return;
+  CMP.drawing = false; $('cmpDraw').classList.remove('on'); $('cmpDrawOk').hidden = true; $('cmpDrawClear').hidden = false;
+  CMP.maps.forEach(m => m.doubleClickZoom.enable());
+  cmpZoneShow(); cmpZoneStats(); $('cmpRead').textContent = 'Passez le pointeur sur une carte (sur téléphone : touchez-la).';
+}
+$('cmpDraw').onclick = () => {
+  CMP.drawing = true; CMP.zone = []; $('cmpDraw').classList.add('on'); $('cmpDrawOk').hidden = false; $('cmpDrawClear').hidden = false; $('cmpZone').hidden = true;
+  CMP.maps.forEach(m => m.doubleClickZoom.disable());
+  cmpZoneShow();
+};
+$('cmpDrawOk').onclick = cmpZoneEnd;
+$('cmpDrawClear').onclick = () => { CMP.drawing = false; CMP.zone = []; $('cmpDraw').classList.remove('on'); $('cmpDrawOk').hidden = true; $('cmpDrawClear').hidden = true; $('cmpZone').hidden = true; CMP.maps.forEach(m => m.doubleClickZoom.enable()); cmpZoneShow(); };
+$('cmpSelA').onchange = () => { cmpRender(0); if (!CMP.drawing && CMP.zone.length >= 3) cmpZoneStats(); };
+$('cmpSelB').onchange = () => { cmpRender(1); if (!CMP.drawing && CMP.zone.length >= 3) cmpZoneStats(); };
+$('cmpClose').onclick = () => { $('cmpDrawClear').click(); $('cmp').hidden = true; CMP.maps.forEach(m => m.remove()); CMP.maps = []; };
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('cmp').hidden) $('cmpClose').click(); });
 
 // ---------- Modulation ----------
 const RXU = { N: 'kg N/ha', SG: 'grains/ha', SK: 'kg/ha' };

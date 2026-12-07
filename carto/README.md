@@ -67,3 +67,7 @@ Stade « Fin montaison » (blé tendre, blé dur ; images du 25/03 au 10/05), un
 ## Modifier un contour
 
 Onglet Parcelles, « Modifier le contour » : sommets à faire glisser, points milieux pour en ajouter, mode « Supprimer des points », annulation. À l'enregistrement : nouvelle grille, images, biomasses, zones et modulations de la parcelle effacées (à recalculer), cartes de rendement refaites à partir des points de récolte, contour envoyé au Carnet (fichier de données GitHub, champ `boundary` en [[lat, lon]] et `areaHa`). « Boundary.txt pour AgOpenGPS » écrit le contour dans le plan local du champ (origine StartFix de Field.txt, gardée à l'import du dossier AgOpenGPS ou demandée) : est, nord, cap en radians, même sens de parcours que l'ancien contour. À copier dans le dossier du champ (garder l'ancien), puis refaire la tournière dans AgOpenGPS.
+
+## Comparer deux cartes
+
+Bouton « Comparer » (en-tête) : deux cartes synchronisées de la parcelle (déplacement et zoom), chacune avec sa couche (images NDVI, NDVI au pic, rendements et leurs variables, biomasse, azote absorbé, dose fin montaison, LAI, zones, modulation). Sous le pointeur (ou au toucher), un repère sur les deux cartes et la valeur de chaque couche. « Dessiner une zone » : la zone apparaît sur les deux cartes, avec pour chaque couche la moyenne dans la zone, la plage 5–95 % et l'écart à la moyenne de la parcelle (répartition par zone pour la couche Zones).

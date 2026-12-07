@@ -77,6 +77,22 @@ th{font-weight:600;color:var(--mute)}
  nav.tabs button{padding:10px 6px;font-size:13px}
 }
 @media(prefers-reduced-motion:no-preference){.bar i{transition:width .3s}}
+  #cmp{position:fixed;inset:0;z-index:50;background:var(--bg);display:flex;flex-direction:column}
+  #cmp[hidden],#cmp [hidden]{display:none!important}
+  .cmp-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line)}
+  .cmp-panes{flex:1;display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:6px;min-height:0}
+  .cmp-pane{display:flex;flex-direction:column;gap:6px;min-height:0}
+  .cmp-map{flex:1;min-height:0;border-radius:8px;overflow:hidden;border:1px solid var(--line)}
+  .cmp-leg{font-size:12px;min-height:30px}
+  .cmp-leg .ramp{height:8px;border-radius:4px;margin:3px 0}
+  .cmp-leg .ends{display:flex;justify-content:space-between}
+  .cmp-read{padding:10px 12px;border-top:1px solid var(--line);font-size:15px;min-height:46px}
+  .cmp-read b{font-size:17px}
+  .cmp-zone{padding:8px 12px;border-top:1px solid var(--line);font-size:14px;background:rgba(43,108,176,.07)}
+  .cmp-zone table{width:100%;border-collapse:collapse}.cmp-zone td,.cmp-zone th{padding:2px 6px;text-align:left}
+  #cmpDraw.on{background:#2b6cb0;color:#fff;border-color:#2b6cb0}
+  @media(max-width:760px){.cmp-head{flex-wrap:wrap}.cmp-head .btn.small{padding:4px 8px;font-size:13px}}
+  @media(max-width:760px){.cmp-panes{grid-template-columns:1fr;grid-template-rows:1fr 1fr}.cmp-leg{min-height:24px}}
   details.more{margin:12px 0;border:1px solid var(--line);border-radius:8px;padding:0 12px}
   details.more>summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:600;color:var(--accent,#5ec28a)}
   details.more[open]{padding-bottom:12px}
@@ -88,7 +104,17 @@ th{font-weight:600;color:var(--mute)}
   <a href="../" id="backCarnet" class="btn small ghost" style="text-decoration:none">← Carnet</a>
   <h1>Carto Plaine</h1>
   <select id="fieldSel" aria-label="Parcelle"><option value="">Aucune parcelle</option></select>
+  <button class="btn small" id="btnCmp" title="Comparer deux cartes côte à côte">Comparer</button>
 </header>
+<div id="cmp" hidden>
+  <div class="cmp-head"><b id="cmpTitle">Comparer deux cartes</b><span class="row" style="margin:0;gap:6px;flex-wrap:nowrap"><button class="btn small ghost" id="cmpDraw">Dessiner une zone</button><button class="btn small" id="cmpDrawOk" hidden>Terminer la zone</button><button class="btn small ghost" id="cmpDrawClear" hidden>Effacer</button><button class="btn small ghost" id="cmpClose">Fermer</button></span></div>
+  <div class="cmp-panes">
+    <div class="cmp-pane"><select id="cmpSelA" aria-label="Carte de gauche"></select><div class="cmp-map" id="cmpMapA"></div><div class="cmp-leg" id="cmpLegA"></div></div>
+    <div class="cmp-pane"><select id="cmpSelB" aria-label="Carte de droite"></select><div class="cmp-map" id="cmpMapB"></div><div class="cmp-leg" id="cmpLegB"></div></div>
+  </div>
+  <div class="cmp-zone" id="cmpZone" hidden></div>
+  <div class="cmp-read" id="cmpRead">Passez le pointeur sur une carte (sur téléphone : touchez-la).</div>
+</div>
 <div class="wrap">
   <aside id="panel">
     <nav class="tabs" role="tablist">
@@ -271,7 +297,7 @@ th{font-weight:600;color:var(--mute)}
           </div>
           <div class="scroll" id="sampleList"></div>
         </div>
-        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-07-12</p>
+        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-07-14</p>
       </div>
     </section>
 
@@ -414,7 +440,7 @@ th{font-weight:600;color:var(--mute)}
 <script src="lib/proj4.js"></script>
 <script src="lib/shp.min.js"></script>
 <script src="lib/jszip.min.js"></script>
-<script src="core.js?v=2026-12-07-12"></script>
-<script src="app.js?v=2026-12-07-12"></script>
+<script src="core.js?v=2026-12-07-14"></script>
+<script src="app.js?v=2026-12-07-14"></script>
 </body>
 </html>
