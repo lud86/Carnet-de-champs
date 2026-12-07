@@ -801,11 +801,17 @@ function bioPairs(camp, stage, index, crop, unit) {
   }
   return out;
 }
-function bioCal(camp, stage, index, crop, unit) {
+function bioCalOwn(camp, stage, index, crop, unit) {
   const p = bioPairs(camp, stage, index, crop, unit);
   if (p.length < 3) return null;
   const f = C.linfit(p.map(q => q.x), p.map(q => q.s.kg));
-  return f && f.b > 0 ? Object.assign(f, { index, crop, unit, stage }) : null;
+  return f && f.b > 0 ? Object.assign(f, { index, crop, unit, stage, camp }) : null;
+}
+// calage de la campagne ; à défaut, celui de la campagne précédente la plus récente (même culture, stade, indice, unité)
+function bioCal(camp, stage, index, crop, unit) {
+  const own = bioCalOwn(camp, stage, index, crop, unit); if (own) return own;
+  for (let c = camp - 1; c >= camp - 6; c--) { const f = bioCalOwn(c, stage, index, crop, unit); if (f) return Object.assign(f, { from: c }); }
+  return null;
 }
 // culture d'un enregistrement de biomasse (anciens enregistrements : colza)
 const bCrop = b => b.crop || 'colza';
@@ -864,7 +870,7 @@ function renderBio() {
   const list = S.samples.filter(s => s.camp === camp && s.stage === stage && sCrop(s) === crop && sUnit(s) === unit);
   $('sampleList').innerHTML = list.length ? `<table><thead><tr><th>Parcelle</th><th>${esc(U.short)}</th><th>${esc(IDX[idx].label)}</th><th>Calé</th><th></th></tr></thead><tbody>${list.map(s => { const p = pairs.find(q => q.s === s); const f = S.fields.find(x => x.id === s.fieldId); return `<tr><td>${esc(f ? f.name : '?')}</td><td>${fmt(s.kg, U.d)}</td><td>${p ? fmt(p.x, IDX[idx].d) : '–'}</td><td>${cal && p ? fmt(cal.a + cal.b * p.x, U.d) : '–'}</td><td><button class="btn small danger" data-del="${esc(s.id)}" aria-label="Supprimer">✕</button></td></tr>`; }).join('')}</tbody></table>` : '<p class="hint">Aucune pesée pour ce stade et cette campagne.</p>';
   $('bioCal').innerHTML = cal
-    ? `<div class="kpi"><div><b>${cal.n}</b><span>pesées et références</span></div><div><b>${fmt(cal.r2, 2)}</b><span>R²</span></div><div><b>± ${fmt(cal.rmse, 2)}</b><span>erreur moyenne (${esc(U.short)})</span></div></div><p class="hint">${unit === 'n' ? 'Azote absorbé' : 'Biomasse'} (${esc(U.short)}) = ${fmt(cal.a, 3)} + ${fmt(cal.b, 3)} × ${esc(IDX[idx].label)}.${cal.r2 < 0.5 ? ' <b class="neg">Relation faible : ajoutez des pesées dans des zones contrastées ou essayez un autre indice.</b>' : ''}</p>`
+    ? `${cal.from ? `<p class="hint"><b>Calage de la campagne ${cal.from - 1}–${cal.from} réutilisé</b> (pas encore de pesée ni de référence cette année). Ajoutez quelques pesées cette campagne pour le vérifier.</p>` : ''}<div class="kpi"><div><b>${cal.n}</b><span>pesées et références</span></div><div><b>${fmt(cal.r2, 2)}</b><span>R²</span></div><div><b>± ${fmt(cal.rmse, 2)}</b><span>erreur moyenne (${esc(U.short)})</span></div></div><p class="hint">${unit === 'n' ? 'Azote absorbé' : 'Biomasse'} (${esc(U.short)}) = ${fmt(cal.a, 3)} + ${fmt(cal.b, 3)} × ${esc(IDX[idx].label)}.${cal.r2 < 0.5 ? ' <b class="neg">Relation faible : ajoutez des pesées dans des zones contrastées ou essayez un autre indice.</b>' : ''}</p>`
     : `<p class="hint">Il faut au moins 3 pesées ou références sur des parcelles qui ont une image pour ce stade (${pairs.length} pour l'instant). En attendant, la carte montre l'indice brut : il donne déjà les zones relatives.</p>`;
   if (b && cal && !BC.spring) {
     const d = C.describe(bioGrid(b, cal)), dn = C.describe(nGrid(b, cal)), ha = S.g.cell * S.g.cell / 10000 * dn.n;
