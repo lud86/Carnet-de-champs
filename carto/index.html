@@ -297,7 +297,7 @@ th{font-weight:600;color:var(--mute)}
           </div>
           <div class="scroll" id="sampleList"></div>
         </div>
-        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-07-15</p>
+        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-07-16</p>
       </div>
     </section>
 
@@ -314,6 +314,16 @@ th{font-weight:600;color:var(--mute)}
     <section class="tab" id="tab-zones">
       <div id="zNoField" class="empty">Sélectionnez d'abord une parcelle.</div>
       <div id="zBody" hidden>
+        <h2>Zones de potentiel sur plusieurs années</h2>
+        <p class="hint">Chaque année est ramenée à la moyenne de la parcelle (100 %), quelle que soit la culture : un colza à 3,5 t et un blé à 8 t se comparent ainsi. Le rendement sert en priorité ; là où la carte de rendement manque, le NDVI au pic de l'année complète. On repère les endroits toujours au-dessus de la moyenne, toujours en dessous, et ceux qui changent selon les années.</p>
+        <div class="row">
+          <div><label for="potCrop">Cultures</label><select id="potCrop"></select></div>
+          <div><label for="potT">Seuil fort / faible</label><select id="potT"><option value="0.05">± 5 %</option><option value="0.08" selected>± 8 %</option><option value="0.12">± 12 %</option></select></div>
+          <div><label for="potU">Seuil instable</label><select id="potU"><option value="0.1">10 %</option><option value="0.15" selected>15 %</option><option value="0.2">20 %</option></select></div>
+        </div>
+        <div id="potYears"></div>
+        <button class="btn" id="btnPot">Créer les zones de potentiel</button>
+        <div id="potRes"></div>
         <h2>Zonage automatique</h2>
         <div class="row">
           <div style="flex:3 1 200px"><label for="zSrc">À partir de</label><select id="zSrc"></select></div>
@@ -440,7 +450,7 @@ th{font-weight:600;color:var(--mute)}
 <script src="lib/proj4.js"></script>
 <script src="lib/shp.min.js"></script>
 <script src="lib/jszip.min.js"></script>
-<script src="core.js?v=2026-12-07-15"></script>
-<script src="app.js?v=2026-12-07-15"></script>
+<script src="core.js?v=2026-12-07-16"></script>
+<script src="app.js?v=2026-12-07-16"></script>
 </body>
 </html>

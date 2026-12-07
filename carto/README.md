@@ -71,3 +71,7 @@ Onglet Parcelles, « Modifier le contour » : sommets à faire glisser, points m
 ## Comparer deux cartes
 
 Bouton « Comparer » (en-tête) : deux cartes synchronisées de la parcelle (déplacement et zoom), chacune avec sa couche (images NDVI, NDVI au pic, rendements et leurs variables, biomasse, azote absorbé, dose fin montaison, LAI, zones, modulation). Sous le pointeur (ou au toucher), un repère sur les deux cartes et la valeur de chaque couche. « Dessiner une zone » : la zone apparaît sur les deux cartes, avec pour chaque couche la moyenne dans la zone, la plage 5–95 % et l'écart à la moyenne de la parcelle (répartition par zone pour la couche Zones).
+
+## Zones de potentiel sur plusieurs années
+
+Onglet Zones. Chaque année est ramenée à la médiane de la parcelle (100 %), ce qui rend les cultures comparables ; le rendement sert en priorité, le NDVI au pic de l'année (remis à l'échelle de la dispersion des rendements) complète là où la carte de rendement manque. Filtre par culture (ex. blé seulement). Classes : faible et stable, moyen, fort et stable, instable (écart entre années au-dessus du seuil). Tableau année par année ; couches « Potentiel pluriannuel » et « Écart entre années » disponibles dans Comparer, et zones utilisables pour la modulation.

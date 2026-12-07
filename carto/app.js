@@ -1768,6 +1768,14 @@ function layersOfField() {
     }
     L.push({ id: 'l:' + b.key, label: `LAI ${STAGE[b.stage]} ${b.camp}`, grid: b.lai, kind: 'lai', d: 2 });
   }
+  if (potYears().length >= 2) {
+    const sel = S.zones && S.zones.pot ? new Set(S.zones.pot.years) : null, pc = potCompute(sel);
+    if (pc.years.length >= 2) {
+      const tag = sel ? ` (${S.zones.pot.years.length} années${S.zones.pot.crop ? ', ' + S.zones.pot.crop : ''})` : ` (${pc.years.length} années)`;
+      L.push({ id: 'pot', label: `Potentiel pluriannuel${tag} (% de la moyenne)`, grid: pc.P.map(v => v * 100), kind: 'pot', d: 0 });
+      L.push({ id: 'potsd', label: `Écart entre années${tag} (± %)`, grid: pc.SD.map(v => v * 100), kind: 'pot', d: 0, inv: true });
+    }
+  }
   return L;
 }
 function composeZones(z) {
@@ -1795,6 +1803,99 @@ $('btnZones').onclick = async () => {
   S.zones = { fieldId: S.field.id, src: src.id, srcLabel: src.label, k, centers, base: cls, defs: names.map((n, i) => ({ id: i + 1, name: `Zone ${i + 1} · ${n}`, color: C.classColor(i + 1, k), center: centers[i] })).concat(oldDefs), drawn: keepDrawn };
   await saveZones(); showZones(); renderZones(); renderRx();
 };
+// ---------- Zones de potentiel sur plusieurs années ----------
+// Une entrée par campagne : rendement(s) de l'année, complété(s) par le NDVI au pic là où le rendement manque.
+// Chaque année est ramenée à sa médiane (1 = moyenne parcelle) : les cultures deviennent comparables.
+// Le NDVI, moins contrasté que le rendement, est remis à l'échelle de la dispersion des rendements de la parcelle.
+const POT_DEF = [
+  { id: 1, name: 'Faible et stable', color: [215, 48, 39] },
+  { id: 2, name: 'Moyen', color: [254, 224, 139] },
+  { id: 3, name: 'Fort et stable', color: [26, 152, 80] },
+  { id: 4, name: 'Instable (varie selon les années)', color: [150, 120, 200] }
+];
+const normCrop = c => String(c || '').trim().toLowerCase();
+function potYears() {
+  const by = new Map(), get = yr => by.get(yr) || (by.set(yr, { year: yr, yields: [], peak: null }), by.get(yr));
+  for (const y of S.yields) { const yr = +(String(y.date || y.year || '').slice(0, 4)); if (yr) get(yr).yields.push(y); }
+  for (const p of S.peaks || []) if (p.year) get(p.year).peak = p;
+  return [...by.values()].sort((a, b) => b.year - a.year).map(e => {
+    const crops = [...new Set(e.yields.map(y => y.crop).filter(Boolean))];
+    return Object.assign(e, { crops, label: `${e.year} · ${e.yields.length ? (crops.join(' + ') || 'rendement') + (e.peak ? ' (rendement + NDVI)' : ' (rendement)') : 'NDVI au pic, culture inconnue'}` });
+  });
+}
+function relOf(grid) {
+  const n = S.g.nx * S.g.ny, v = [];
+  for (let k = 0; k < n; k++) if (S.mask[k] && Number.isFinite(grid[k])) v.push(grid[k]);
+  if (v.length < 20) return null;
+  v.sort((a, b) => a - b); const med = C.quantile(v, 0.5); if (!(med > 0)) return null;
+  const r = new Float32Array(n).fill(NaN); for (let k = 0; k < n; k++) if (S.mask[k] && Number.isFinite(grid[k])) r[k] = grid[k] / med;
+  return { r, spread: (C.quantile(v, 0.9) - C.quantile(v, 0.1)) / med };
+}
+function potCompute(sel) {
+  const n = S.g.nx * S.g.ny, Y = potYears().filter(e => !sel || sel.has(e.year));
+  const yr = Y.map(e => ({ e, ys: e.yields.map(y => relOf(y.grid)).filter(Boolean), nd: e.peak ? relOf(e.peak.grid) : null }));
+  const sp = yr.flatMap(o => o.ys.map(x => x.spread)).sort((a, b) => a - b), ysp = sp.length ? C.quantile(sp, 0.5) : null;
+  const years = [];
+  for (const o of yr) {
+    const r = new Float32Array(n).fill(NaN), f = o.nd && ysp && o.nd.spread > 0 ? Math.min(4, ysp / o.nd.spread) : 1;
+    for (let k = 0; k < n; k++) {
+      if (!S.mask[k]) continue;
+      let s = 0, c = 0; for (const x of o.ys) if (Number.isFinite(x.r[k])) { s += x.r[k]; c++; }
+      if (c) r[k] = s / c; else if (o.nd && Number.isFinite(o.nd.r[k])) r[k] = 1 + (o.nd.r[k] - 1) * f;
+    }
+    if (r.some(Number.isFinite)) years.push({ year: o.e.year, label: o.e.label, r });
+  }
+  const P = new Float32Array(n).fill(NaN), SD = new Float32Array(n).fill(NaN), N = new Uint8Array(n);
+  for (let k = 0; k < n; k++) {
+    if (!S.mask[k]) continue; let s = 0, s2 = 0, c = 0;
+    for (const y of years) { const v = y.r[k]; if (Number.isFinite(v)) { s += v; s2 += v * v; c++; } }
+    if (!c) continue; N[k] = c; P[k] = s / c; if (c >= 2) SD[k] = Math.sqrt(Math.max(0, s2 / c - (s / c) ** 2));
+  }
+  return { P, SD, N, years };
+}
+function potSel() {
+  const crop = $('potCrop').value, all = potYears();
+  const chk = [...document.querySelectorAll('[data-pot]')];
+  const on = chk.length ? new Set(chk.filter(x => x.checked).map(x => +x.dataset.pot)) : new Set(all.map(e => e.year));
+  return new Set(all.filter(e => on.has(e.year) && (!crop || e.crops.some(c => normCrop(c) === crop))).map(e => e.year));
+}
+function renderPotForm() {
+  const Y = potYears(), prevCrop = $('potCrop').value;
+  const crops = [...new Set(Y.flatMap(e => e.crops.map(normCrop)))].filter(Boolean).sort();
+  $('potCrop').innerHTML = '<option value="">Toutes les cultures</option>' + crops.map(c => `<option value="${esc(c)}">${esc(c[0].toUpperCase() + c.slice(1))} seulement</option>`).join('');
+  if (crops.includes(prevCrop)) $('potCrop').value = prevCrop;
+  const crop = $('potCrop').value, prev = S.potOff && S.potOff.field === S.field.id ? S.potOff.years : new Set();
+  $('potYears').innerHTML = Y.length ? Y.map(e => { const ok = !crop || e.crops.some(c => normCrop(c) === crop); return `<label class="chk"${ok ? '' : ' style="opacity:.45"'}><input type="checkbox" data-pot="${e.year}" ${ok && !prev.has(e.year) ? 'checked' : ''} ${ok ? '' : 'disabled'}> ${esc(e.label)}</label>`; }).join('')
+    : '<div class="empty">Aucun historique : importez des cartes de rendement ou configurez le serveur de cartes (NDVI au pic).</div>';
+  $('btnPot').disabled = Y.length < 2;
+  if (S.zones && S.zones.src === 'pot') renderPotTable(); else $('potRes').innerHTML = '';
+}
+$('potCrop').onchange = () => renderPotForm();
+$('potYears').onchange = () => { S.potOff = { field: S.field.id, years: new Set([...document.querySelectorAll('[data-pot]:not(:checked):not(:disabled)')].map(x => +x.dataset.pot)) }; };
+function renderPotTable() {
+  const z = S.zones; if (!z || !z.pot) return;
+  const sel = new Set(z.pot.years), pc = potCompute(sel), cls = z.base, g = S.g, pct = v => Number.isFinite(v) ? `${v >= 1 ? '+' : ''}${fmt((v - 1) * 100, 0)} %` : '–';
+  const st = C.zoneStats(cls, pc.P, g, S.mask), sd = C.zoneStats(cls, pc.SD, g, S.mask), per = pc.years.map(y => C.zoneStats(cls, y.r, g, S.mask));
+  const defs = z.defs.filter(d => d.id <= 4 && st[d.id] && st[d.id].areaHa > 0);
+  $('potRes').innerHTML = `<div class="scroll"><table><thead><tr><th>Zone</th><th>ha</th><th>Moyenne</th><th>Écart entre années</th>${pc.years.map(y => `<th>${y.year}</th>`).join('')}</tr></thead><tbody>${defs.map(d => `<tr><td><span class="sw" style="display:inline-block;vertical-align:-3px;background:rgb(${d.color})"></span> ${esc(d.name)}</td><td>${fmt(st[d.id].areaHa, 2)}</td><td><b>${pct(st[d.id].mean)}</b></td><td>± ${fmt((sd[d.id] && sd[d.id].mean || 0) * 100, 0)} %</td>${per.map(p => `<td>${pct(p[d.id] && p[d.id].mean)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
+    <p class="hint">Écart à la moyenne de la parcelle, année par année. ${esc(z.srcLabel)}. Les zones sont aussi disponibles dans Modulation et Comparer (couches « Potentiel » et « Écart entre années »).</p>`;
+}
+$('btnPot').onclick = async () => {
+  const sel = potSel();
+  if (sel.size < 2) { flash('Il faut au moins deux années cochées' + ($('potCrop').value ? ' pour cette culture' : '') + '.', 5000); return; }
+  const t = +$('potT').value, u = +$('potU').value, pc = potCompute(sel), n = S.g.nx * S.g.ny;
+  let cls = new Int16Array(n);
+  for (let k = 0; k < n; k++) {
+    if (!S.mask[k] || !Number.isFinite(pc.P[k])) continue;
+    cls[k] = pc.N[k] >= 2 && pc.SD[k] > u ? 4 : pc.P[k] >= 1 + t ? 3 : pc.P[k] <= 1 - t ? 1 : 2;
+  }
+  cls = C.fillGaps(C.majorityFilter(cls, S.g, 2), S.mask, S.g);
+  const keepDrawn = (S.zones && S.zones.drawn || []).filter(d => d.target >= 100), oldDefs = (S.zones && S.zones.defs || []).filter(d => d.id >= 100);
+  const crop = $('potCrop').value, yrs = [...sel].sort();
+  S.zones = { fieldId: S.field.id, src: 'pot', srcLabel: `Potentiel ${yrs.length} années (${yrs[0]}–${yrs[yrs.length - 1]}${crop ? ', ' + crop : ''})`, base: cls, defs: POT_DEF.map(d => Object.assign({}, d)).concat(oldDefs), drawn: keepDrawn, pot: { years: yrs, t, u, crop } };
+  await saveZones(); showZones(); renderZones(); renderRx();
+  flash('Zones de potentiel créées.', 4000);
+};
 function showZones() {
   if (!S.zones || !S.field) return;
   const grid = composeZones(S.zones), defs = zoneDefs(S.zones), col = {};
@@ -1812,6 +1913,7 @@ function renderZones() {
   const has = !!S.field;
   $('zNoField').hidden = has; $('zBody').hidden = !has;
   if (!has) return;
+  renderPotForm();
   const L = layersOfField();
   const prev = $('zSrc').value;
   $('zSrc').innerHTML = L.length ? L.map(l => `<option value="${esc(l.id)}">${esc(l.label)}</option>`).join('') : '<option value="">Aucune couche : récupérez des images ou importez un rendement</option>';
