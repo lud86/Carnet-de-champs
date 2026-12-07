@@ -223,7 +223,7 @@ function openTab(t) {
   document.querySelectorAll('section.tab').forEach(x => x.classList.toggle('on', x.id === 'tab-' + t));
   if (t === 'zones') { renderZones(); if (S.zones) showZones(); }
   if (t === 'modulation') { renderRx(); }
-  if (t === 'biomasse') { renderBio(); showBio(); }
+  if (t === 'biomasse' || t === 'reglages') { renderBio(); showBio(); }
 }
 
 // ---------- Parcelles ----------
@@ -840,6 +840,8 @@ async function computeBio(it) {
   await refreshBioAll();
   status(''); renderBio(); showBio(); renderZones();
 }
+document.addEventListener('click', e => { const t = e.target.closest('[data-open]'); if (t) { openTab(t.dataset.open); document.querySelector('.panel, main, .wrap')?.scrollTo?.({ top: 0 }); } });
+for (const k of ['Crop', 'Camp', 'Stage']) $('rg' + k).onchange = e => { const a = $('bio' + k); a.value = e.target.value; a.dispatchEvent(new Event('change')); };
 $('bioCandList').onclick = async e => {
   const it = e.target.closest('[data-item]'); if (!it || !S.bioCand) return;
   const c = S.bioCand.list.find(x => x.it.id === it.dataset.item); if (!c) return;
@@ -920,22 +922,24 @@ function renderSampleLayer() {
 function renderBio() {
   const has = !!S.field;
   $('bioNoField').hidden = has; $('bioBody').hidden = !has;
+  $('rgNoField').hidden = has; $('rgBody').hidden = !has;
   if (!has) return;
   const b = curBio();
   if (b && b.crop && b.crop !== bioCrop() && BCROP[b.crop]) { $('bioCrop').value = b.crop; setBioUnits(); }
   const camp = bioCamp(), stage = bioStage(), idx = b ? (b.index || 'lai') : $('bioIdx').value;
   const crop = bioCrop(), BC = BCROP[crop], unit = bioUnit(), U = BUNIT[unit];
   $('bioIdx').value = idx;
+  // l'onglet Réglages reprend la culture, la campagne et le stade de l'onglet Biomasse
+  for (const k of ['Crop', 'Camp', 'Stage']) { const a = $('bio' + k), r = $('rg' + k); if (r.innerHTML !== a.innerHTML) r.innerHTML = a.innerHTML; r.value = a.value; }
+  $('rgSpring').hidden = !BC.spring; $('bioMain').hidden = !!BC.spring;
   $('bioSpring').hidden = !BC.spring; $('bioSampBox').hidden = !!BC.spring; $('bioTalBox').hidden = !BC.cereal; $('ndBox').hidden = crop !== 'colza';
   if (BC.spring) $('bioSpring').innerHTML = `<b>Azote absorbé à l'ouverture du bilan : 0 kg N/ha.</b><br>${esc(BC.label)} semé au printemps : le bilan s'ouvre au 1er février, avant le semis (référentiel GREN Nouvelle-Aquitaine, annexe 2.2.a). Les images restent utiles pour suivre la levée et l'hétérogénéité.`;
   $('bioUnitHint').textContent = `${U.hint} Faites-les à quelques jours de l'image : elles servent à toutes les parcelles de ${BC.label.toLowerCase()} du même stade et de la même campagne. Visez des zones faibles, moyennes et fortes. Azote absorbé = ${nMethod(crop, unit, stage)}.`;
   if (BC.cereal) renderTalles();
   const cl = S.bioCand && S.bioCand.key === `${camp}|${stage}` ? S.bioCand.list : null;
   $('bioCandList').innerHTML = cl ? cl.map(c => `<button class="btn small ${b && b.sceneId === c.it.id ? '' : 'ghost'}" data-item="${esc(c.it.id)}" ${c.valid < 0.2 ? 'disabled' : ''} title="${Math.round(c.valid * 100)} % de la parcelle visible">${esc(frDate(c.it.properties.datetime))} · ${Math.round(c.valid * 100)} %</button>`).join(' ') : '';
-  if (b) {
-    const d = C.describe(b[idx]);
-    $('bioInfo').innerHTML = `<div class="kpi"><div><b>${frDate(b.date)}</b><span>image Sentinel-2 · ${Math.round(b.valid * 100)} % visible</span></div><div><b>${fmt(d.mean, IDX[idx].d)}</b><span>${IDX[idx].label} moyen</span></div><div><b>${fmt(d.p5, IDX[idx].d)}–${fmt(d.p95, IDX[idx].d)}</b><span>plage (5–95 %)</span></div></div>`;
-  } else $('bioInfo').innerHTML = `<div class="empty">Pas encore d'image pour le stade ${STAGE[stage]} ${camp} sur cette parcelle. Lancez la recherche.</div>`;
+  $('bioInfo').innerHTML = b ? `<p class="hint">Image Sentinel-2 du <b>${frDate(b.date)}</b> · ${Math.round(b.valid * 100)} % de la parcelle visible</p>`
+    : `<div class="empty">Pas encore d'image ${STAGE[stage]} ${camp - 1}–${camp} sur cette parcelle.</div>`;
   // pesées et calage
   const pairs = bioPairs(camp, stage, idx, crop, unit), cal = bioCal(camp, stage, idx, crop, unit);
   const list = S.samples.filter(s => s.camp === camp && s.stage === stage && sCrop(s) === crop && sUnit(s) === unit);
@@ -944,13 +948,16 @@ function renderBio() {
     ? `${cal.from ? `<p class="hint"><b>Calage de la campagne ${cal.from - 1}–${cal.from} réutilisé</b> (pas encore de pesée ni de référence cette année). Ajoutez quelques pesées cette campagne pour le vérifier.</p>` : ''}<div class="kpi"><div><b>${cal.n}</b><span>pesées et références</span></div><div><b>${fmt(cal.r2, 2)}</b><span>R²</span></div><div><b>± ${fmt(cal.rmse, 2)}</b><span>erreur moyenne (${esc(U.short)})</span></div></div><p class="hint">${unit === 'n' ? 'Azote absorbé' : 'Biomasse'} (${esc(U.short)}) = ${fmt(cal.a, 3)} + ${fmt(cal.b, 3)} × ${esc(IDX[idx].label)}.${cal.r2 < 0.5 ? ' <b class="neg">Relation faible : ajoutez des pesées dans des zones contrastées ou essayez un autre indice.</b>' : ''}</p>`
     : `<p class="hint">Il faut au moins 3 pesées ou références sur des parcelles qui ont une image pour ce stade (${pairs.length} pour l'instant). En attendant, la carte montre l'indice brut : il donne déjà les zones relatives.</p>`;
   if (b && cal && !BC.spring) {
-    const d = C.describe(bioGrid(b, cal)), dn = C.describe(nGrid(b, cal)), ha = S.g.cell * S.g.cell / 10000 * dn.n;
-    $('bioRes').innerHTML = `<h2>Azote absorbé</h2><div class="kpi"><div><b>${fmt(dn.mean, 0)}</b><span>kg N/ha absorbés en moyenne</span></div><div><b>${fmt(dn.p5, 0)}–${fmt(dn.p95, 0)}</b><span>plage (5–95 %)</span></div><div><b>${fmt(dn.mean * ha, 0)}</b><span>kg N dans la parcelle</span></div></div>
-      ${unit === 'n' ? '' : `<div class="kpi"><div><b>${fmt(d.mean, U.d)}</b><span>${esc(U.short)} en moyenne</span></div><div><b>${fmt(d.p5, U.d)}–${fmt(d.p95, U.d)}</b><span>plage (5–95 %)</span></div><div><b>${fmt(d.cv * 100, 0)} %</b><span>variabilité (CV)</span></div></div>`}
-      ${unit === 'n' ? '' : `<label for="bioView">Carte affichée</label><select id="bioView"><option value="bio">Biomasse (${esc(U.short)})</option><option value="n">Azote absorbé (kg N/ha)</option></select>`}
-      <p class="hint">Méthode : ${esc(nMethod(crop, unit, stage))}.${unit === 'ms' ? ' La teneur critique est celle d\'une culture bien nourrie : en cas de carence, l\'azote réel est plus bas.' : ''} Les deux cartes sont aussi dans l'onglet Zones.</p>`;
+    const d = C.describe(bioGrid(b, cal)), dn = C.describe(nGrid(b, cal));
+    $('bioRes').innerHTML = `<div class="kpi">${unit === 'n' ? '' : `<div><b>${fmt(d.mean, U.d)}</b><span>${esc(U.short)} en moyenne</span></div>`}<div><b>${fmt(dn.mean, 0)}</b><span>kg N/ha absorbés</span></div><div><b>${fmt(dn.p5, 0)}–${fmt(dn.p95, 0)}</b><span>kg N/ha selon les zones</span></div></div>
+      ${unit === 'n' ? '' : `<label for="bioView">Carte affichée</label><select id="bioView"><option value="bio">Biomasse (${esc(U.short)})</option><option value="n">Azote absorbé (kg N/ha)</option></select>`}`;
     if ($('bioView')) { $('bioView').value = S.bioView === 'n' ? 'n' : 'bio'; $('bioView').onchange = e => { S.bioView = e.target.value; showBio(); }; }
   } else $('bioRes').innerHTML = '';
+  // une ligne de calage dans l'onglet Biomasse, le détail est dans Réglages
+  const src = cal ? [cal.from ? `campagne ${cal.from - 1}–${cal.from}` : null, (S.refs || []).some(r => r.camp === (cal.from || camp) && r.stage === stage) ? 'références' : null, S.samples.some(x => x.camp === (cal.from || camp) && x.stage === stage) ? 'pesées' : null].filter(Boolean).join(', ') : '';
+  $('bioCalLine').innerHTML = BC.spring ? '' : cal
+    ? `Calage : ${cal.n} points${src ? ` (${esc(src)})` : ''}, R² ${fmt(cal.r2, 2)}, ± ${fmt(cal.rmse, 2)} ${esc(U.short)}. <button class="linkbtn" data-open="reglages">Réglages</button>`
+    : `Pas encore de calage : la carte montre le ${esc(IDX[idx].label)} brut, qui donne déjà les zones relatives. <button class="linkbtn" data-open="reglages">Caler la biomasse</button>`;
   renderRefs();
   renderBioSum();
   renderSampleLayer();

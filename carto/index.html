@@ -75,6 +75,10 @@ th{font-weight:600;color:var(--mute)}
  nav.tabs button{padding:10px 6px;font-size:13px}
 }
 @media(prefers-reduced-motion:no-preference){.bar i{transition:width .3s}}
+  details.more{margin:12px 0;border:1px solid var(--line);border-radius:8px;padding:0 12px}
+  details.more>summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:600;color:var(--accent,#5ec28a)}
+  details.more[open]{padding-bottom:12px}
+  .linkbtn{background:none;border:0;padding:0;color:var(--accent,#5ec28a);text-decoration:underline;font:inherit;cursor:pointer}
 </style>
 </head>
 <body>
@@ -92,6 +96,7 @@ th{font-weight:600;color:var(--mute)}
       <button data-tab="rendement">Rendement</button>
       <button data-tab="zones">Zones</button>
       <button data-tab="modulation">Modulation</button>
+      <button data-tab="reglages">Réglages</button>
     </nav>
     <div class="status" id="status"><span id="statusTxt"></span><div class="bar"><i id="statusBar"></i></div></div>
 
@@ -169,49 +174,34 @@ th{font-weight:600;color:var(--mute)}
           <div style="flex:2 1 150px"><label for="bioCamp">Campagne</label><select id="bioCamp"></select></div>
           <div><label for="bioStage">Stade</label><select id="bioStage"><option value="EH">Entrée d'hiver</option><option value="SH">Sortie d'hiver</option></select></div>
         </div>
-        <div class="row">
-          <div><label for="bioFrom">Images du</label><input type="date" id="bioFrom" style="min-height:40px;width:100%;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)"></div>
-          <div><label for="bioTo">au</label><input type="date" id="bioTo" style="min-height:40px;width:100%;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)"></div>
-        </div>
-        <button class="btn" id="btnBio">Chercher l'image et calculer</button>
-        <p class="hint">La plateforme prend l'image Sentinel-2 la plus récente de la période où la parcelle est dégagée, puis calcule le LAI (modèle biophysique de l'ESA, bandes red-edge), le NDRE et le NDVI. Vous pouvez choisir une autre date :</p>
-        <div id="bioCandList" style="display:flex;flex-wrap:wrap;gap:6px"></div>
-        <div id="bioInfo"></div>
-        <label for="bioIdx">Indice utilisé pour la biomasse</label>
-        <select id="bioIdx"><option value="lai">LAI (recommandé)</option><option value="ndre">NDRE</option><option value="ndvi">NDVI</option></select>
         <div id="bioSpring" class="empty" hidden></div>
+        <div id="bioMain">
+          <button class="btn" id="btnBio">Calculer la biomasse</button>
+          <div id="bioInfo"></div>
+          <div id="bioRes"></div>
+          <p class="hint" id="bioCalLine"></p>
+          <details class="more">
+            <summary>Choisir une autre image</summary>
+            <div class="row">
+              <div><label for="bioFrom">Images du</label><input type="date" id="bioFrom" style="min-height:40px;width:100%;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)"></div>
+              <div><label for="bioTo">au</label><input type="date" id="bioTo" style="min-height:40px;width:100%;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)"></div>
+            </div>
+            <p class="hint">La plateforme prend l'image Sentinel-2 la plus récente de la période où la parcelle est dégagée et non voilée. Touchez une date pour la remplacer (pourcentage de parcelle visible).</p>
+            <div id="bioCandList" style="display:flex;flex-wrap:wrap;gap:6px"></div>
+          </details>
+        </div>
         <div id="bioTalBox" hidden>
           <h2>Référence sans pesée</h2>
           <label for="bioTalles">Talles primaires par plante (moyenne observée)</label>
           <select id="bioTalles"><option value="">—</option><option value="0">Pas de talle</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">Plus de 5</option></select>
           <div id="bioTalRes"></div>
         </div>
-        <div id="bioSampBox">
-        <h2>Pesées</h2>
-        <div class="row">
-          <div><label for="bioUnit">Valeur mesurée</label><select id="bioUnit"></select></div>
-        </div>
-        <p class="hint" id="bioUnitHint"></p>
-        <div class="row">
-          <button class="btn ghost" id="btnSample">Ajouter une pesée sur la carte</button>
-          <span class="btn ghost file">Importer un CSV<input type="file" id="inSamples" accept=".csv,.txt"></span>
-        </div>
-        <div class="scroll" id="sampleList"></div>
-        <h2>Références d'un autre outil</h2>
-        <p class="hint">Biomasse moyenne par parcelle donnée par Farmstar ou un autre service, avec la date de l'image satellite. Fichier CSV avec les colonnes parcelle, stade (EH ou SH), date, biomasse (kg/m² vert). La plateforme calcule ses propres images aux mêmes dates puis se cale sur ces moyennes.</p>
-        <div class="row">
-          <span class="btn ghost file">Importer des références<input type="file" id="inRefs" accept=".csv,.txt"></span>
-          <button class="btn" id="btnRefRun">Calculer les images des références</button>
-        </div>
-        <div class="scroll" id="refList"></div>
-        <h2>Calage</h2>
-        <div id="bioCal"></div>
-        <div id="bioRes"></div>
-        </div>
         <div id="bioSum"></div>
         <div id="ndBox">
         <h2>Dose d'azote au printemps</h2>
-        <p class="hint">Bilan du référentiel GREN Nouvelle-Aquitaine (annexe 2.4 colza), le même que la Réglette azote colza : besoin de 7 kg N par quintal, azote absorbé = carte d'azote ci-dessus (biomasse verte × 65 en sortie d'hiver, × 50 en entrée d'hiver), correction si le gel a fait baisser la biomasse, dose plafonnée à 250 kg N/ha.</p>
+        <details class="more">
+          <summary>Paramètres du bilan</summary>
+          <p class="hint">Bilan du référentiel GREN Nouvelle-Aquitaine (annexe 2.4 colza), le même que la Réglette azote colza : besoin de 7 kg N par quintal, azote absorbé = carte d'azote ci-dessus, correction si le gel a fait baisser la biomasse, dose plafonnée à 250 kg N/ha.</p>
         <div id="ndForm">
           <div class="row">
             <div><label for="ndY">Objectif de rendement (q/ha)</label><input type="number" id="ndY" min="0" step="1"></div>
@@ -228,15 +218,50 @@ th{font-weight:600;color:var(--mute)}
             <div><label for="ndNirr">Azote de l'irrigation (kg N/ha)</label><input type="number" id="ndNirr" min="0"></div>
           </div>
         </div>
-        <p class="hint" id="ndTerms"></p>
+          <p class="hint" id="ndTerms"></p>
+          <p class="hint">Valeurs par défaut du référentiel quand rien n'est mesuré : reliquat 20 (sol superficiel) ou 30 (profond), minéralisation 20 ou 40, reliquat à la récolte 15 ou 30. Vérifiez qu'elles correspondent à l'arrêté en vigueur et à votre plan prévisionnel de fumure.</p>
+        </details>
         <div id="ndRes"></div>
         <div class="row">
           <button class="btn ghost" id="btnNdose">Afficher la carte de dose</button>
           <button class="btn" id="btnNdoseRx">Préparer la modulation</button>
         </div>
-        <p class="hint">Valeurs par défaut du référentiel quand rien n'est mesuré : reliquat 20 (sol superficiel) ou 30 (profond), minéralisation 20 ou 40, reliquat à la récolte 15 ou 30. Vérifiez qu'elles correspondent à l'arrêté en vigueur et à votre plan prévisionnel de fumure.</p>
         </div>
-        <p class="hint" style="opacity:.6">Version 2026-12-07-4</p>
+      </div>
+    </section>
+
+    <section class="tab" id="tab-reglages">
+      <div id="rgNoField" class="empty">Sélectionnez d'abord une parcelle.</div>
+      <div id="rgBody" hidden>
+        <h2>Calage de la biomasse</h2>
+        <div class="row">
+          <div style="flex:2 1 150px"><label for="rgCrop">Culture</label><select id="rgCrop"></select></div>
+          <div style="flex:2 1 150px"><label for="rgCamp">Campagne</label><select id="rgCamp"></select></div>
+          <div><label for="rgStage">Stade</label><select id="rgStage"><option value="EH">Entrée d'hiver</option><option value="SH">Sortie d'hiver</option></select></div>
+        </div>
+        <div id="rgSpring" class="empty" hidden>Pas de calage pour les cultures de printemps : l'azote absorbé à l'ouverture du bilan est nul.</div>
+        <div id="bioSampBox">
+          <div id="bioCal"></div>
+          <div class="row">
+            <div><label for="bioIdx">Indice satellite</label><select id="bioIdx"><option value="lai">LAI (recommandé)</option><option value="ndre">NDRE</option><option value="ndvi">NDVI</option></select></div>
+            <div><label for="bioUnit">Valeur mesurée</label><select id="bioUnit"></select></div>
+          </div>
+          <p class="hint" id="bioUnitHint"></p>
+          <h2>Références d'un autre outil</h2>
+          <p class="hint">Biomasse moyenne par parcelle donnée par Farmstar ou un autre service, avec la date de l'image satellite. CSV : parcelle, code, surface_ha, culture, stade (EH ou SH), date, biomasse (kg/m² vert).</p>
+          <div class="row">
+            <span class="btn ghost file">Importer des références<input type="file" id="inRefs" accept=".csv,.txt"></span>
+            <button class="btn" id="btnRefRun">Calculer les images des références</button>
+          </div>
+          <div class="scroll" id="refList"></div>
+          <h2>Pesées</h2>
+          <div class="row">
+            <button class="btn ghost" id="btnSample">Ajouter une pesée sur la carte</button>
+            <span class="btn ghost file">Importer un CSV<input type="file" id="inSamples" accept=".csv,.txt"></span>
+          </div>
+          <div class="scroll" id="sampleList"></div>
+        </div>
+        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-07-5</p>
       </div>
     </section>
 
