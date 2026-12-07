@@ -449,12 +449,20 @@ async function ghPull(manual, replace) {
       if (!GHB_STORES.includes(st)) continue;
       const kp = { fields: 'id', yields: 'id', zones: 'fieldId', rx: 'fieldId', bio: 'key', meta: 'k' }[st];
       for (const rec of obj.data[st]) {
-        if (!replace && await DB.get(st, rec[kp])) continue;
+        const here = await DB.get(st, rec[kp]);
+        // listes partagées : fusion plutôt que « garder l'un ou l'autre »
+        if (here && !replace && st === 'meta' && rec.k === 'cals') { const m = Object.assign({}, rec.map, here.map); if (Object.keys(m).length > Object.keys(here.map || {}).length) { await DB.req('meta', 'readwrite', x => x.put({ k: 'cals', map: m })); n++; } continue; }
+        if (here && !replace && st === 'meta' && (rec.k === 'refs' || rec.k === 'samples') && Array.isArray(rec.list)) {
+          const ids = new Set((here.list || []).map(x => x.id)), add = rec.list.filter(x => !ids.has(x.id));
+          if (add.length) { await DB.req('meta', 'readwrite', x => x.put(Object.assign({}, here, { list: (here.list || []).concat(add) }))); n += add.length; }
+          continue;
+        }
+        if (here && !replace) continue;
         await DB.req(st, 'readwrite', x => x.put(rec)); n++;
       }
     }
     await DB.req('meta', 'readwrite', st => st.put({ k: 'gh-sync', when: new Date().toISOString(), pulled: obj.date }));
-    if (n) { await loadSamples(); await loadRefs(); await refreshBioAll(); S.field = null; await loadFields(); refreshAll(); }
+    if (n) { await loadSamples(); await loadRefs(); await loadCals(); await refreshBioAll(); S.field = null; await loadFields(); refreshAll(); }
     if (manual) flash(n ? `${n} élément(s) récupéré(s) depuis GitHub (sauvegarde du ${frDate(obj.date)}).` : 'Rien de nouveau sur GitHub.');
     status(''); renderGhSync(); return n;
   } catch (err) { status(''); if (manual) flash('Récupération GitHub impossible : ' + err.message, 9000); else console.warn(err); return 0; }
@@ -876,10 +884,29 @@ function bioPairs(camp, stage, index, crop, unit) {
 }
 function bioCalOwn(camp, stage, index, crop, unit) {
   const p = bioPairs(camp, stage, index, crop, unit);
-  if (p.length < 3) return null;
+  if (p.length < 3) return storedCal(camp, stage, index, crop, unit);
   const f = C.linfit(p.map(q => q.x), p.map(q => q.s.kg));
-  return f && f.b > 0 ? Object.assign(f, { index, crop, unit, stage, camp }) : null;
+  if (!(f && f.b > 0)) return null;
+  Object.assign(f, { index, crop, unit, stage, camp });
+  rememberCal(f);
+  return f;
 }
+// les calages sont aussi gardés sous forme de coefficients (sauvegardés sur GitHub) : un autre appareil peut s'en
+// servir sans avoir les images ni les pesées des parcelles de référence
+const calKey = (camp, stage, index, crop, unit) => [camp, stage, index, crop, unit].join('|');
+function storedCal(camp, stage, index, crop, unit) {
+  const c = (S.cals || {})[calKey(camp, stage, index, crop, unit)];
+  return c ? Object.assign({}, c, { stored: true }) : null;
+}
+function rememberCal(f) {
+  S.cals = S.cals || {};
+  const k = calKey(f.camp, f.stage, f.index, f.crop, f.unit), old = S.cals[k];
+  const rec = { a: f.a, b: f.b, n: f.n, r2: f.r2, rmse: f.rmse, index: f.index, crop: f.crop, unit: f.unit, stage: f.stage, camp: f.camp };
+  if (old && ['a', 'b', 'n'].every(x => Math.abs(old[x] - rec[x]) < 1e-9)) return;
+  S.cals[k] = rec;
+  DB.put('meta', { k: 'cals', map: S.cals }).catch(() => {});
+}
+async function loadCals() { try { const m = await DB.get('meta', 'cals'); S.cals = m ? m.map : {}; } catch (e) { S.cals = {}; } }
 // calage de la campagne ; à défaut, celui de la campagne précédente la plus récente (même culture, stade, indice, unité)
 function bioCal(camp, stage, index, crop, unit) {
   const own = bioCalOwn(camp, stage, index, crop, unit); if (own) return own;
@@ -945,7 +972,7 @@ function renderBio() {
   const list = S.samples.filter(s => s.camp === camp && s.stage === stage && sCrop(s) === crop && sUnit(s) === unit);
   $('sampleList').innerHTML = list.length ? `<table><thead><tr><th>Parcelle</th><th>${esc(U.short)}</th><th>${esc(IDX[idx].label)}</th><th>Calé</th><th></th></tr></thead><tbody>${list.map(s => { const p = pairs.find(q => q.s === s); const f = S.fields.find(x => x.id === s.fieldId); return `<tr><td>${esc(f ? f.name : '?')}</td><td>${fmt(s.kg, U.d)}</td><td>${p ? fmt(p.x, IDX[idx].d) : '–'}</td><td>${cal && p ? fmt(cal.a + cal.b * p.x, U.d) : '–'}</td><td><button class="btn small danger" data-del="${esc(s.id)}" aria-label="Supprimer">✕</button></td></tr>`; }).join('')}</tbody></table>` : '<p class="hint">Aucune pesée pour ce stade et cette campagne.</p>';
   $('bioCal').innerHTML = cal
-    ? `${cal.from ? `<p class="hint"><b>Calage de la campagne ${cal.from - 1}–${cal.from} réutilisé</b> (pas encore de pesée ni de référence cette année). Ajoutez quelques pesées cette campagne pour le vérifier.</p>` : ''}<div class="kpi"><div><b>${cal.n}</b><span>pesées et références</span></div><div><b>${fmt(cal.r2, 2)}</b><span>R²</span></div><div><b>± ${fmt(cal.rmse, 2)}</b><span>erreur moyenne (${esc(U.short)})</span></div></div><p class="hint">${unit === 'n' ? 'Azote absorbé' : 'Biomasse'} (${esc(U.short)}) = ${fmt(cal.a, 3)} + ${fmt(cal.b, 3)} × ${esc(IDX[idx].label)}.${cal.r2 < 0.5 ? ' <b class="neg">Relation faible : ajoutez des pesées dans des zones contrastées ou essayez un autre indice.</b>' : ''}</p>`
+    ? `${cal.stored ? `<p class="hint">Calage récupéré d'un autre appareil (coefficients seulement : les images des parcelles de référence ne sont pas sur celui-ci).</p>` : ''}${cal.from ? `<p class="hint"><b>Calage de la campagne ${cal.from - 1}–${cal.from} réutilisé</b> (pas encore de pesée ni de référence cette année). Ajoutez quelques pesées cette campagne pour le vérifier.</p>` : ''}<div class="kpi"><div><b>${cal.n}</b><span>pesées et références</span></div><div><b>${fmt(cal.r2, 2)}</b><span>R²</span></div><div><b>± ${fmt(cal.rmse, 2)}</b><span>erreur moyenne (${esc(U.short)})</span></div></div><p class="hint">${unit === 'n' ? 'Azote absorbé' : 'Biomasse'} (${esc(U.short)}) = ${fmt(cal.a, 3)} + ${fmt(cal.b, 3)} × ${esc(IDX[idx].label)}.${cal.r2 < 0.5 ? ' <b class="neg">Relation faible : ajoutez des pesées dans des zones contrastées ou essayez un autre indice.</b>' : ''}</p>`
     : `<p class="hint">Il faut au moins 3 pesées ou références sur des parcelles qui ont une image pour ce stade (${pairs.length} pour l'instant). En attendant, la carte montre l'indice brut : il donne déjà les zones relatives.</p>`;
   if (b && cal && !BC.spring) {
     const d = C.describe(bioGrid(b, cal)), dn = C.describe(nGrid(b, cal));
@@ -2022,7 +2049,15 @@ $('btnCopyToken').onclick = async () => {
   try { await DB.open(); } catch (e) { flash('Stockage local indisponible dans ce navigateur.', 10000); return; }
   try { const m = await DB.get('meta', 'carnet'); if (m) { CARNET.data = m.data; CARNET.when = new Date(m.when); } } catch (e) {}
   await fixS2Offset();
-  await loadSamples(); await loadRefs(); await refreshBioAll();
+  await loadSamples(); await loadRefs(); await loadCals(); await refreshBioAll();
+  // calcule et garde tous les calages disponibles (pesées et références de toutes les campagnes)
+  try {
+    const seen = new Set();
+    for (const r of [...(S.refs || []), ...(S.samples || [])]) {
+      const k = [r.camp, r.stage, r.crop || 'colza', r.unit || 'mv'].join('|'); if (seen.has(k)) continue; seen.add(k);
+      for (const idx of ['lai', 'ndre', 'ndvi']) bioCalOwn(r.camp, r.stage, idx, r.crop || 'colza', r.unit || 'mv');
+    }
+  } catch (e) { console.warn(e); }
   await loadFields();
   await rematchRefs();
   refreshAll(); renderCarnet();
