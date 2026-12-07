@@ -848,6 +848,16 @@ async function computeBio(it) {
   await refreshBioAll();
   status(''); renderBio(); showBio(); renderZones();
 }
+// suppression de la biomasse affichée (parcelle, campagne, stade)
+document.addEventListener('click', async e => {
+  if (e.target.id !== 'btnBioDel') return;
+  const b = curBio(); if (!b) return;
+  if (!confirm(`Supprimer la biomasse ${STAGE[b.stage]} ${b.camp - 1}–${b.camp} de ${S.field.name} (image du ${frDate(b.date)}) ?`)) return;
+  await DB.del('bio', b.key);
+  S.bio = (S.bio || []).filter(x => x.key !== b.key); await refreshBioAll();
+  renderBio(); showBio(); renderZones();
+  flash('Biomasse supprimée. Vous pouvez la recalculer avec une autre image.');
+});
 document.addEventListener('click', e => { const t = e.target.closest('[data-open]'); if (t) { openTab(t.dataset.open); document.querySelector('.panel, main, .wrap')?.scrollTo?.({ top: 0 }); } });
 for (const k of ['Crop', 'Camp', 'Stage']) $('rg' + k).onchange = e => { const a = $('bio' + k); a.value = e.target.value; a.dispatchEvent(new Event('change')); };
 $('bioCandList').onclick = async e => {
@@ -965,7 +975,7 @@ function renderBio() {
   if (BC.cereal) renderTalles();
   const cl = S.bioCand && S.bioCand.key === `${camp}|${stage}` ? S.bioCand.list : null;
   $('bioCandList').innerHTML = cl ? cl.map(c => `<button class="btn small ${b && b.sceneId === c.it.id ? '' : 'ghost'}" data-item="${esc(c.it.id)}" ${c.valid < 0.2 ? 'disabled' : ''} title="${Math.round(c.valid * 100)} % de la parcelle visible">${esc(frDate(c.it.properties.datetime))} · ${Math.round(c.valid * 100)} %</button>`).join(' ') : '';
-  $('bioInfo').innerHTML = b ? `<p class="hint">Image Sentinel-2 du <b>${frDate(b.date)}</b> · ${Math.round(b.valid * 100)} % de la parcelle visible</p>`
+  $('bioInfo').innerHTML = b ? `<p class="hint">Image Sentinel-2 du <b>${frDate(b.date)}</b> · ${Math.round(b.valid * 100)} % de la parcelle visible · <button class="linkbtn" id="btnBioDel">Supprimer cette biomasse</button></p>`
     : `<div class="empty">Pas encore d'image ${STAGE[stage]} ${camp - 1}–${camp} sur cette parcelle.</div>`;
   // pesées et calage
   const pairs = bioPairs(camp, stage, idx, crop, unit), cal = bioCal(camp, stage, idx, crop, unit);
