@@ -782,13 +782,19 @@ function bioPairs(camp, stage, index, crop, unit) {
     const x = C.gridAt(b[index], f.g, s.lon, s.lat);
     if (Number.isFinite(x)) out.push({ s, x });
   }
-  // références à l'échelle de la parcelle (Farmstar, autre outil) : moyenne de l'indice sur la parcelle
+  // références à l'échelle de la parcelle (Farmstar, autre outil) : moyenne de l'indice sur la parcelle ;
+  // plusieurs références sur une même parcelle (îlot découpé autrement) sont moyennées selon leur surface
+  const grp = new Map();
   for (const r of S.refs || []) {
     if (r.camp !== camp || r.stage !== stage || (r.crop || 'colza') !== crop || (r.unit || 'mv') !== unit || !r.fieldId) continue;
-    const b = r.fieldId === (S.field && S.field.id) ? (S.bio || []).find(x => x.camp === camp && x.stage === stage) : (S.bioAll || []).find(x => x.fieldId === r.fieldId && x.camp === camp && x.stage === stage);
-    if (!b || b.sceneId !== r.sceneId) continue;
+    const o = grp.get(r.fieldId) || { sw: 0, sv: 0, refs: [] }, w = r.ha > 0 ? r.ha : 1;
+    o.sw += w; o.sv += w * r.value; o.refs.push(r); grp.set(r.fieldId, o);
+  }
+  for (const [fid, o] of grp) {
+    const b = fid === (S.field && S.field.id) ? (S.bio || []).find(x => x.camp === camp && x.stage === stage) : (S.bioAll || []).find(x => x.fieldId === fid && x.camp === camp && x.stage === stage);
+    if (!b || !b.date || Math.abs(Date.parse(b.date) - Date.parse(o.refs[0].date)) > 10 * 864e5) continue;
     const d = C.describe(b[index]);
-    if (d.n) out.push({ s: { kg: r.value, ref: r }, x: d.mean });
+    if (d.n) out.push({ s: { kg: o.sv / o.sw, ref: o.refs[0] }, x: d.mean });
   }
   return out;
 }
@@ -873,16 +879,24 @@ function renderBio() {
 
 // ---------- références externes (Farmstar…) : moyenne par parcelle à une date d'image ----------
 const normName = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
+// rapprochement d'un nom externe (Farmstar…) avec une parcelle : mots significatifs (sans la date AgOpenGPS, les articles
+// ni les numéros), préfixes acceptés (PETIT/PETITE), puis surface la plus proche pour départager
+const STOP = new Set(['LE', 'LA', 'LES', 'L', 'DE', 'DU', 'DES', 'D', 'A', 'AU', 'AUX', 'ET', 'ERM', 'SVO', 'SEMIS']);
+const MONTHS = /\b(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\b/;
+function nameTokens(t) {
+  const n = normName(t).replace(/\b\d{4}\s+(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)\b.*$/, '');
+  return n.split(' ').filter(w => w.length > 1 && !STOP.has(w) && !/^\d+$/.test(w) && !MONTHS.test(w));
+}
 function guessField(name, ha) {
-  const n = normName(name); if (!n) return null;
-  const same = S.fields.filter(x => normName(x.name) === n);
-  if (same.length === 1 || (same.length && !Number.isFinite(ha))) return same[0].id;
-  if (same.length) return same.slice().sort((p, q) => Math.abs(C.polygonAreaHa(p.rings) - ha) - Math.abs(C.polygonAreaHa(q.rings) - ha))[0].id;
-  const tk = n.split(' ').filter(w => w.length > 1); let best = null, bs = 0;
+  const tk = nameTokens(name); if (!tk.length) return null;
+  const same = (a, b) => a === b || (a.length >= 4 && b.length >= 4 && (a.startsWith(b) || b.startsWith(a)));
+  let best = null, bs = 0;
   for (const x of S.fields) {
-    const xt = normName(x.name).split(' ').filter(w => w.length > 1); if (!xt.length) continue;
-    const common = tk.filter(w => xt.includes(w)).length, sc = common / Math.max(tk.length, xt.length);
-    if (sc > bs) { bs = sc; best = x.id; }
+    const xt = nameTokens(x.name); if (!xt.length) continue;
+    const common = tk.filter(w => xt.some(v => same(w, v))).length;
+    let sc = common / Math.max(tk.length, xt.length);
+    if (Number.isFinite(ha) && ha > 0) { const ar = C.polygonAreaHa(x.rings); sc += 0.3 * Math.max(0, 1 - Math.abs(ar - ha) / ha); }
+    if (common && sc > bs) { bs = sc; best = x.id; }
   }
   return bs >= 0.5 ? best : null;
 }
@@ -929,8 +943,8 @@ function renderRefs() {
   const idx = $('bioIdx').value, U = BUNIT[unit];
   $('refList').innerHTML = `<table><thead><tr><th>Référence</th><th>Parcelle</th><th>Image</th><th>${esc(U.short)}</th><th>${esc(IDX[idx].label)}</th><th></th></tr></thead><tbody>${list.map(r => {
     const b = r.fieldId ? (S.bioAll || []).find(x => x.fieldId === r.fieldId && x.camp === camp && x.stage === stage) : null;
-    const ok = b && b.sceneId === r.sceneId, d = ok ? C.describe(b[idx]) : null;
-    return `<tr><td>${esc(r.name)}${r.ha ? `<br><small>${fmt(r.ha, 2)} ha</small>` : ''}</td><td><select data-refield="${esc(r.id)}" style="min-height:34px;font-size:13px;min-width:130px;max-width:170px">${opts(r.fieldId)}</select></td><td>${frDate(r.date)}${ok && r.imgDate ? `<br><small>${r.imgDate.slice(0, 10) !== r.date ? 'S2 ' + frDate(r.imgDate) + ' · ' : ''}${Math.round((r.valid || b.valid) * 100)} % visible</small>` : ''}</td><td>${fmt(r.value, U.d)}</td><td>${d && d.n ? fmt(d.mean, IDX[idx].d) : '–'}</td><td><button class="btn small danger" data-refdel="${esc(r.id)}" aria-label="Supprimer">✕</button></td></tr>`;
+    const ok = b && b.date && Math.abs(Date.parse(b.date) - Date.parse(r.date)) <= 10 * 864e5, d = ok ? C.describe(b[idx]) : null;
+    return `<tr><td>${esc(r.name)}${r.ha ? `<br><small>${fmt(r.ha, 2)} ha</small>` : ''}</td><td><select data-refield="${esc(r.id)}" style="min-height:34px;font-size:13px;min-width:130px;max-width:170px">${opts(r.fieldId)}</select></td><td>${frDate(r.date)}${ok ? `<br><small>${b.date.slice(0, 10) !== r.date ? 'S2 ' + frDate(b.date) + ' · ' : ''}${Math.round(b.valid * 100)} % visible</small>` : ''}</td><td>${fmt(r.value, U.d)}</td><td>${d && d.n ? fmt(d.mean, IDX[idx].d) : '–'}</td><td><button class="btn small danger" data-refdel="${esc(r.id)}" aria-label="Supprimer">✕</button></td></tr>`;
   }).join('')}</tbody></table>`;
 }
 $('refList').onchange = async e => {
@@ -1922,6 +1936,7 @@ $('btnCopyToken').onclick = async () => {
   await fixS2Offset();
   await loadSamples(); await loadRefs(); await refreshBioAll();
   await loadFields();
+  await rematchRefs();
   refreshAll(); renderCarnet();
   if (carnetCfg()) await syncCarnet(true);
   if (srvCfg()) { await srvLoadIndex(); if (S.field) await selectField(S.field.id, true); }
@@ -1939,6 +1954,15 @@ async function fixS2Offset() {
     if (m) { for (const r of m.list) { r.sceneId = null; r.imgDate = null; r.valid = null; } await DB.put('meta', m); }
     await DB.put('meta', { k: 'fix-s2-offset', when: new Date().toISOString(), scenes: n, bio: nb });
     if (n || nb) flash(`Correction Sentinel-2 : ${n} image(s) et ${nb} biomasse(s) calculées avec une erreur de réflectance ont été effacées. Relancez les calculs.`, 12000);
+  } catch (e) { console.warn(e); }
+}
+// une fois : nouveau rapprochement des références avec les parcelles (règle améliorée du 7/12/2026)
+async function rematchRefs() {
+  try {
+    if (await DB.get('meta', 'refs-rematch-1') || !(S.refs || []).length) return;
+    let n = 0;
+    for (const r of S.refs) { const g = guessField(r.name, r.ha); if (g && g !== r.fieldId) { r.fieldId = g; n++; } }
+    await saveRefs(); await DB.put('meta', { k: 'refs-rematch-1', when: new Date().toISOString(), n });
   } catch (e) { console.warn(e); }
 }
 window.CartoPlaine = { S, DB, selectField, showZones, map };
