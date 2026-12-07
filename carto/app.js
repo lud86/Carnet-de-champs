@@ -279,7 +279,7 @@ async function selectField(id, keepView) {
   S.zones = await DB.get('zones', id) || null;
   S.rx = await DB.get('rx', id) || null;
   S.bio = await DB.byField('bio', id); ndoseState = null;
-  map.getSource('cov').setData($('optCov').checked && f.coverage ? { type: 'FeatureCollection', features: f.coverage.map(r => ({ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [r] } })) } : EMPTY);
+  if (map.getSource('cov')) map.getSource('cov').setData($('optCov').checked && f.coverage ? { type: 'FeatureCollection', features: f.coverage.map(r => ({ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [r] } })) } : EMPTY);
   if (keepView) { refreshAll(); return; }
   hideGrid();
   refreshAll();
@@ -476,6 +476,16 @@ async function readWindow(href, toXY, gArg) {
   const ras = await img.readRasters({ window: [x0, y0, x1, y1], samples: [0], pool });
   return { data: ras[0], info: { ox: ox + x0 * rx, oy: oy + y0 * ry, rx, ry, w: x1 - x0, h: y1 - y0 } };
 }
+// Décalage radiométrique Sentinel-2 (BOA_ADD_OFFSET = −1000, soit −0,1 en réflectance) depuis la version 04.00 de traitement.
+// Earth Search indique « earthsearch:boa_offset_applied: true » quand ses fichiers sont déjà corrigés : il ne faut alors
+// PAS réappliquer l'offset −0,1 encore annoncé dans raster:bands (sinon réflectances négatives et NDVI > 1).
+function s2Offset(item, asset) {
+  const p = item.properties || {};
+  if (p['earthsearch:boa_offset_applied'] === true) return 0;
+  const b = ((asset && asset['raster:bands']) || [])[0];
+  if (b && b.offset !== undefined) return b.offset;
+  return +(p['s2:processing_baseline'] || 0) >= 4 ? -0.1 : 0;
+}
 async function processItem(item, srcKey) {
   const src = SRC[srcKey];
   const sign = h => srcKey === 'L' && pcToken ? h + (h.includes('?') ? '&' : '?') + pcToken : h;
@@ -488,7 +498,7 @@ async function processItem(item, srcKey) {
   if (!r || !n || !q) return null;
   const band = a => { const b = (a['raster:bands'] || [])[0] || {}; return { s: b.scale ?? src.scale, o: b.offset ?? src.offset }; };
   let br = band(aR), bn = band(aN);
-  if (srcKey === 'S2' && aR['raster:bands'] === undefined && +(item.properties['s2:processing_baseline'] || 0) >= 4 && !item.properties['earthsearch:boa_offset_applied']) { br.o = bn.o = -0.1; }
+  if (srcKey === 'S2') { const o = s2Offset(item, aR); br.o = bn.o = o; }
   const g = S.g, m = S.mask;
   const gr = C.sampleToGrid(r.data, r.info, g, m, toXY, 0), gn = C.sampleToGrid(n.data, n.info, g, m, toXY, 0), gq = C.sampleToGrid(q.data, q.info, g, m, toXY);
   const nd = new Float32Array(gr.length).fill(NaN);
@@ -504,7 +514,7 @@ async function processItem(item, srcKey) {
     if (maybe && !(v > 0.35 && R < 0.1 && N > 0.15)) continue;
     nd[k] = v; ok++; sum += v;
   }
-  return { v: 2, key: S.field.id + '|' + item.id, fieldId: S.field.id, id: item.id, sat: src.sat(item), src: srcKey, date: item.properties.datetime, cloud: item.properties['eo:cloud_cover'], valid: inField ? ok / inField : 0, mean: ok ? sum / ok : NaN, grid: nd };
+  return { v: 3, key: S.field.id + '|' + item.id, fieldId: S.field.id, id: item.id, sat: src.sat(item), src: srcKey, date: item.properties.datetime, cloud: item.properties['eo:cloud_cover'], valid: inField ? ok / inField : 0, mean: ok ? sum / ok : NaN, grid: nd };
 }
 $('btnSat').onclick = async () => {
   if (!S.field) return;
@@ -693,7 +703,7 @@ async function processBio(item, gArg, mArg) {
   const ras = await Promise.all(S2B.map(k => readWindow(A[k].href, toXY, g)));
   if (ras.some(r => !r)) return null;
   const grids = ras.map((r, i) => C.sampleToGrid(r.data, r.info, g, m, toXY, S2B[i] === 'scl' ? undefined : 0));
-  const sc = S2B.map(k => { const b = (A[k]['raster:bands'] || [])[0] || {}; return { s: b.scale ?? 1e-4, o: b.offset ?? (A.red['raster:bands'] === undefined && +(item.properties['s2:processing_baseline'] || 0) >= 4 && !item.properties['earthsearch:boa_offset_applied'] ? -0.1 : 0) }; });
+  const sc = S2B.map(k => { const b = (A[k]['raster:bands'] || [])[0] || {}; return { s: b.scale ?? 1e-4, o: k === 'scl' ? 0 : s2Offset(item, A[k]) }; });
   const pr = item.properties;
   const sunZen = Number.isFinite(pr['view:sun_elevation']) ? 90 - pr['view:sun_elevation'] : 65;
   const sunAz = Number.isFinite(pr['view:sun_azimuth']) ? pr['view:sun_azimuth'] : 165;
@@ -732,7 +742,7 @@ $('btnBio').onclick = async () => {
     let i = 0; const res = [];
     for (const it of cand) {
       i++; status(`Nuages sur la parcelle… ${i}/${cand.length}`, i / cand.length);
-      let sc = S.scenes.find(s => s.id === it.id && s.v === 2);
+      let sc = S.scenes.find(s => s.id === it.id && s.v === 3);
       if (!sc) { try { sc = await processItem(it, 'S2'); if (sc) { await DB.put('scenes', sc); S.scenes = S.scenes.filter(x => x.key !== sc.key).concat(sc); } } catch (e) { console.warn(e); } }
       if (sc) res.push({ it, valid: sc.valid });
     }
@@ -750,7 +760,7 @@ async function computeBio(it) {
   status(`Calcul du LAI (10 bandes) — image du ${frDate(it.properties.datetime)}…`);
   const r = await processBio(it);
   if (!r) throw new Error('image hors de la parcelle');
-  const rec = { key: `${S.field.id}|${bioCamp()}|${bioStage()}`, fieldId: S.field.id, camp: bioCamp(), stage: bioStage(), sceneId: it.id, date: it.properties.datetime, valid: r.valid, index: (curBio() || {}).index || 'lai', crop: bioCrop(), lai: r.lai, ndre: r.ndre, ndvi: r.ndvi };
+  const rec = { key: `${S.field.id}|${bioCamp()}|${bioStage()}`, fieldId: S.field.id, camp: bioCamp(), stage: bioStage(), v: 3, sceneId: it.id, date: it.properties.datetime, valid: r.valid, index: (curBio() || {}).index || 'lai', crop: bioCrop(), lai: r.lai, ndre: r.ndre, ndvi: r.ndvi };
   await DB.put('bio', rec);
   S.bio = (S.bio || []).filter(b => b.key !== rec.key).concat(rec);
   await refreshBioAll();
@@ -956,7 +966,7 @@ $('btnRefRun').onclick = async () => {
       if (best && best.res.valid >= 0.3) {
         const it = best.it, res = best.res;
         const old = (S.bioAll || []).find(x => x.fieldId === fl.id && x.camp === camp && x.stage === stage);
-        const rec = { key: `${fl.id}|${camp}|${stage}`, fieldId: fl.id, camp, stage, sceneId: it.id, date: it.properties.datetime, valid: res.valid, index: (old && old.index) || 'lai', crop, lai: res.lai, ndre: res.ndre, ndvi: res.ndvi };
+        const rec = { key: `${fl.id}|${camp}|${stage}`, fieldId: fl.id, camp, stage, v: 3, sceneId: it.id, date: it.properties.datetime, valid: res.valid, index: (old && old.index) || 'lai', crop, lai: res.lai, ndre: res.ndre, ndvi: res.ndvi };
         await DB.put('bio', rec);
         if (S.field && S.field.id === fl.id) S.bio = (S.bio || []).filter(x => x.key !== rec.key).concat(rec);
         r.sceneId = it.id; r.imgDate = it.properties.datetime; r.valid = res.valid; ok++; done = true;
@@ -1909,6 +1919,7 @@ $('btnCopyToken').onclick = async () => {
   srvLoadIndex();
   try { await DB.open(); } catch (e) { flash('Stockage local indisponible dans ce navigateur.', 10000); return; }
   try { const m = await DB.get('meta', 'carnet'); if (m) { CARNET.data = m.data; CARNET.when = new Date(m.when); } } catch (e) {}
+  await fixS2Offset();
   await loadSamples(); await loadRefs(); await refreshBioAll();
   await loadFields();
   refreshAll(); renderCarnet();
@@ -1916,5 +1927,19 @@ $('btnCopyToken').onclick = async () => {
   if (srvCfg()) { await srvLoadIndex(); if (S.field) await selectField(S.field.id, true); }
   await handleHash();
 })();
+// correction du 7/12/2026 : les images Sentinel-2 traitées depuis 2022 (offset appliqué deux fois) sont effacées
+// pour être recalculées ; les références gardent leur parcelle mais perdent leur image.
+async function fixS2Offset() {
+  try {
+    if (await DB.get('meta', 'fix-s2-offset')) return;
+    let n = 0, nb = 0;
+    for (const sc of await DB.all('scenes')) if (sc.src === 'S2' && !(sc.v >= 3) && sc.date >= '2022-01-25') { await DB.del('scenes', sc.key); n++; }
+    for (const b of await DB.all('bio')) if (!(b.v >= 3) && b.date >= '2022-01-25') { await DB.del('bio', b.key); nb++; }
+    const m = await DB.get('meta', 'refs');
+    if (m) { for (const r of m.list) { r.sceneId = null; r.imgDate = null; r.valid = null; } await DB.put('meta', m); }
+    await DB.put('meta', { k: 'fix-s2-offset', when: new Date().toISOString(), scenes: n, bio: nb });
+    if (n || nb) flash(`Correction Sentinel-2 : ${n} image(s) et ${nb} biomasse(s) calculées avec une erreur de réflectance ont été effacées. Relancez les calculs.`, 12000);
+  } catch (e) { console.warn(e); }
+}
 window.CartoPlaine = { S, DB, selectField, showZones, map };
 }

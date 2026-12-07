@@ -292,6 +292,9 @@ def process_item(src, it, fields, farm_bbox):
     def band(a):
         b = (a.get("raster:bands") or [{}])[0]
         sc, of = b.get("scale", s["scale"]), b.get("offset")
+        # Earth Search : « boa_offset_applied » = fichiers déjà corrigés, l'offset −0,1 de raster:bands ne doit pas être réappliqué
+        if src == "S2" and it["properties"].get("earthsearch:boa_offset_applied") is True:
+            return sc, 0.0
         if of is None:
             of = s["offset"]
             if src == "S2" and float(it["properties"].get("s2:processing_baseline") or 0) >= 4 and not it["properties"].get("earthsearch:boa_offset_applied"):
@@ -329,16 +332,29 @@ def full_grid(f, vals):
     return g
 
 
+FIX = "s2-offset-1"  # correction du 7/12/2026 : NDVI Sentinel-2 depuis 2022 calculés avec l'offset appliqué deux fois
+
+
+def wrong_s2(scene):
+    return scene.get("sat", "").startswith("S2") and scene["date"][:10] >= "2022-01-25"
+
+
 class YearFile:
     def __init__(self, store, f, year):
         self.store, self.f, self.year = store, f, year
         self.k = f"fields/{f.id}/{year}.json"
         d = store.get_json(self.k)
         self.scenes, self.stack = [], np.zeros((0, f.ncell), np.int16)
+        self.dirty = False
         if d and d.get("grid", {}).get("nx") == f.nx and d["grid"].get("ny") == f.ny and d.get("scenes"):
             self.scenes = d["scenes"]
             self.stack = unpack(d["data"], f.ncell).copy()
-        self.dirty = False
+            if d.get("fix") != FIX:  # retire les images Sentinel-2 fausses, elles seront retraitées
+                keep = [i for i, sc in enumerate(self.scenes) if not wrong_s2(sc)]
+                if len(keep) != len(self.scenes):
+                    self.scenes = [self.scenes[i] for i in keep]
+                    self.stack = self.stack[keep]
+                    self.dirty = True
 
     def add(self, meta, vals):
         g = full_grid(self.f, vals)
@@ -361,7 +377,7 @@ class YearFile:
         order = np.argsort([s["date"] for s in self.scenes])
         self.scenes = [self.scenes[i] for i in order]
         self.stack = self.stack[order]
-        self.store.put_json(self.k, {"v": 1, "field": self.f.id, "year": self.year, "grid": self.f.grid(), "scenes": self.scenes, "data": pack(self.stack)})
+        self.store.put_json(self.k, {"v": 1, "fix": FIX, "field": self.f.id, "year": self.year, "grid": self.f.grid(), "scenes": self.scenes, "data": pack(self.stack)})
         self.dirty = False
 
     def peak(self):
@@ -416,6 +432,12 @@ def main():
     log(f"{len(fields)} parcelles")
     farm = (min(f.bbox[0] for f in fields), min(f.bbox[1] for f in fields), max(f.bbox[2] for f in fields), max(f.bbox[3] for f in fields))
     state = store.get_json("state.json") or {"done": [], "years": {}}
+    if state.get("fix") != FIX:
+        # les images Sentinel-2 depuis 2022 sont à retraiter (NDVI faux) : on les sort de la liste des images faites
+        state["done"] = [i for i in state["done"] if not (i.startswith("S2") and len(i.split("_")) > 2 and i.split("_")[2][:8] >= "20220125")]
+        state["years"] = {k: v for k, v in state.get("years", {}).items() if not (k.startswith("S2-") and int(k[3:]) >= 2022)}
+        state["fix"] = FIX
+        log("Correction de l'offset Sentinel-2 : retraitement des images depuis 2022")
     done = set(state["done"])
     years_done = state.setdefault("years", {})
     first_year = int(os.environ.get("FIRST_YEAR", "1984"))
