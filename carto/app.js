@@ -561,7 +561,7 @@ async function ghSync(manual, replace) {
     await DB.req('meta', 'readwrite', st => st.put({ k: 'gh-sync', when: new Date().toISOString() }));
     if (n) {
       const cur = S.field && S.field.id;
-      await loadSamples(); await loadRefs(); await loadCals(); await loadDfe(); await loadInnPar(); await refreshBioAll(); await loadFields();
+      await loadSamples(); await loadRefs(); await loadCals(); await loadDfe(); await loadInnPar(); await loadTrials(); await refreshBioAll(); await loadFields();
       if (cur && S.fields.some(f => f.id === cur)) await selectField(cur, true); else { S.field = null; await loadFields(); }
       refreshAll();
     }
@@ -609,7 +609,7 @@ async function ghRestore(sha, mode) {
     }
     await DB.req('meta', 'readwrite', x => x.put({ k: 'del-log', map: del }));
     const cur = S.field && S.field.id;
-    await loadSamples(); await loadRefs(); await loadCals(); await loadDfe(); await loadInnPar(); await refreshBioAll(); await loadFields();
+    await loadSamples(); await loadRefs(); await loadCals(); await loadDfe(); await loadInnPar(); await loadTrials(); await refreshBioAll(); await loadFields();
     if (cur && S.fields.some(f => f.id === cur)) await selectField(cur, true);
     refreshAll(); status('');
     flash(`${n} élément(s) récupéré(s) de la sauvegarde du ${new Date(obj.date).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })}. Envoi vers l'autre appareil…`, 7000);
@@ -1366,6 +1366,7 @@ function renderBio() {
         return ou ? `<p class="hint"><b>Un calage existe en ${esc(BUNIT[ou].label.toLowerCase())}</b> : choisissez cette valeur mesurée ci-dessus pour le voir. Ici, aucun calage en ${esc(BUNIT[unit].label.toLowerCase())}.</p>`
           : `<p class="hint">Il faut au moins 3 pesées ou références sur des parcelles qui ont une image pour ce stade (${pairs.length} pour l'instant). En attendant, la carte montre l'indice brut : il donne déjà les zones relatives.</p>`; })();
   const calB = cal || (unit === 'dose' ? manualFm(b) : null);
+  if (FM) renderFsInfo();
   if (FM && fmMeth() === 'inn') renderInn(b);
   else if (b && calB && unit === 'dose') {
     const cal = calB, g0 = bioGrid(b, cal), d = C.describe(g0), r10 = v => Math.round(v / 10) * 10;
@@ -1744,10 +1745,12 @@ async function rxFromGrid(X, label, step, min, max) {
   const centers = C.kmeans1d(vals, k);
   let cls = C.majorityFilter(C.classify(X, S.mask, centers), S.g, 2); cls = C.fillGaps(cls, S.mask, S.g);
   const st = C.zoneStats(cls, X, S.g, S.mask), R0 = v => Math.round(v / step) * step;
+  const keepD = (S.zones && S.zones.drawn || []).filter(d => d.target >= 100), keepF = (S.zones && S.zones.defs || []).filter(d => d.id >= 100);
   S.zones = { fieldId: S.field.id, src: 'dose', srcLabel: label, k, centers, base: cls,
-    defs: centers.map((c, i) => ({ id: i + 1, name: `Zone ${i + 1} · ${R0(c)} kg N`, color: C.relColor(1 - i / (k - 1)) })), drawn: [] };
+    defs: centers.map((c, i) => ({ id: i + 1, name: `Zone ${i + 1} · ${R0(c)} kg N`, color: C.relColor(1 - i / (k - 1)) })).concat(keepF), drawn: keepD };
   await saveZones();
-  const rx = rxState(); rx.type = 'N'; rx.name = label; rx.doses = {};
+  const rx = rxState(), oldD = rx.doses || {}; rx.type = 'N'; rx.name = label; rx.doses = {};
+  for (const f of keepF) if (oldD[f.id] !== undefined) rx.doses[f.id] = oldD[f.id];
   for (let i = 1; i <= k; i++) rx.doses[i] = st[i] && st[i].n ? R0(st[i].mean) : R0(centers[i - 1]);
   rx.def = R0(C.describe(X).mean); rx.min = min; rx.max = max;
   await saveRx(); openTab('modulation'); renderRx(); rxSummary();
@@ -2065,6 +2068,7 @@ function layersOfField() {
       if (ig) { L.push({ id: 'i:' + b.key, label: `INN fin montaison ${b.camp}`, grid: ig.INN, kind: 'bio', d: 2 }); L.push({ id: 'q:' + b.key, label: `Azote absorbé fin montaison ${b.camp} (kg N/ha)`, grid: ig.QN, kind: 'bio', d: 0 }); L.push({ id: 'id:' + b.key, label: `Dose INN fin montaison ${b.camp} (kg N/ha)`, grid: ig.D, kind: 'bio', d: 0, inv: true }); }
     }
   }
+  for (const m of S.fsmaps.filter(x => S.field && x.fieldId === S.field.id)) L.push({ id: 'fs:' + m.k, label: `Carte Farmstar fin montaison ${m.camp} (kg N/ha)`, grid: m.grid, kind: 'bio', d: 0, inv: true });
   if (potYears().length >= 2) {
     const sel = S.zones && S.zones.pot ? new Set(S.zones.pot.years) : null, pc = potCompute(sel);
     if (pc.years.length >= 2) {
@@ -2262,13 +2266,20 @@ function renderDraw() {
   if (p.length >= 3) feats.unshift({ type: 'Feature', geometry: { type: 'Polygon', coordinates: [p.concat([p[0]])] } });
   else if (p.length === 2) feats.unshift({ type: 'Feature', geometry: { type: 'LineString', coordinates: p } });
   map.getSource('draw').setData({ type: 'FeatureCollection', features: feats });
+  if (S.drawing && S.drawing.mode === 'strip') {
+    if (p.length === 2) map.getSource('draw').setData({ type: 'FeatureCollection', features: [{ type: 'Feature', geometry: { type: 'Polygon', coordinates: [stripRing(p[0], p[1], Math.max(3, +$('trWidth').value || 24))] } }] });
+    if (p.length > 2) p.splice(0, p.length - 2);
+    $('drawTxt').textContent = p.length < 2 ? `Touchez le début puis la fin de la bande (${p.length}/2)` : 'Bande placée : « Terminer » pour l\'ajouter';
+    $('drawOk').disabled = p.length < 2; return;
+  }
   $('drawTxt').textContent = p.length < 3 ? `Touchez la carte pour placer les points (${p.length}/3 minimum)` : `${p.length} points`;
   $('drawOk').disabled = p.length < 3;
 }
-function endDraw() { S.drawing = null; $('drawbar').classList.remove('on'); map.getCanvas().style.cursor = ''; renderDraw(); }
+function endDraw() { $('drawTarget').hidden = false; S.drawing = null; $('drawbar').classList.remove('on'); map.getCanvas().style.cursor = ''; renderDraw(); }
 $('drawUndo').onclick = () => { if (S.drawing) { S.drawing.pts.pop(); renderDraw(); } };
 $('drawCancel').onclick = endDraw;
 $('drawOk').onclick = async () => {
+  if (S.drawing && S.drawing.mode === 'strip') { const q = S.drawing.pts.slice(); if (q.length < 2) return; endDraw(); await stripDone(q[0], q[1]); return; }
   const p = S.drawing.pts; if (p.length < 3) return;
   const rings = [C.closeRing(p.slice())];
   if (!S.zones) S.zones = { fieldId: S.field.id, base: new Int16Array(S.g.nx * S.g.ny), defs: [], drawn: [] };
@@ -2472,7 +2483,7 @@ $('btnCmp').onclick = () => {
   $('cmpSelA').innerHTML = opts; $('cmpSelB').innerHTML = opts;
   const prefA = CMP.layers.find(l => l.kind === 'bio') || CMP.layers[0], prefB = CMP.layers.find(l => l.kind === 'yield') || CMP.layers.find(l => l !== prefA) || prefA;
   $('cmpSelA').value = prefA.id; $('cmpSelB').value = prefB.id;
-  $('cmpTitle').textContent = `Comparer · ${S.field.name}`;
+  $('cmpTitle').textContent = `Comparer · ${S.field.name}`; renderCmpTrials();
   $('cmp').hidden = false;
   CMP.maps.forEach(m => m.remove()); CMP.maps = [];
   CMP.maps = [cmpMap('cmpMapA'), cmpMap('cmpMapB')];
@@ -2509,22 +2520,138 @@ function cmpZoneStats() {
 }
 function cmpZoneEnd() {
   if (CMP.zone.length < 3) return;
+  $('cmpSave').hidden = false;
   CMP.drawing = false; $('cmpDraw').classList.remove('on'); $('cmpDrawOk').hidden = true; $('cmpDrawClear').hidden = false;
   CMP.maps.forEach(m => m.doubleClickZoom.enable());
   cmpZoneShow(); cmpZoneStats(); $('cmpRead').textContent = 'Passez le pointeur sur une carte (sur téléphone : touchez-la).';
 }
 $('cmpDraw').onclick = () => {
+  $('cmpSave').hidden = true; $('cmpTrials').value = '';
   CMP.drawing = true; CMP.zone = []; $('cmpDraw').classList.add('on'); $('cmpDrawOk').hidden = false; $('cmpDrawClear').hidden = false; $('cmpZone').hidden = true;
   CMP.maps.forEach(m => m.doubleClickZoom.disable());
   cmpZoneShow();
 };
 $('cmpDrawOk').onclick = cmpZoneEnd;
-$('cmpDrawClear').onclick = () => { CMP.drawing = false; CMP.zone = []; $('cmpDraw').classList.remove('on'); $('cmpDrawOk').hidden = true; $('cmpDrawClear').hidden = true; $('cmpZone').hidden = true; CMP.maps.forEach(m => m.doubleClickZoom.enable()); cmpZoneShow(); };
+$('cmpDrawClear').onclick = () => { $('cmpSave').hidden = true; if ($('cmpTrials').value) $('cmpTrials').value = ''; CMP.drawing = false; CMP.zone = []; $('cmpDraw').classList.remove('on'); $('cmpDrawOk').hidden = true; $('cmpDrawClear').hidden = true; $('cmpZone').hidden = true; CMP.maps.forEach(m => m.doubleClickZoom.enable()); cmpZoneShow(); };
 $('cmpSelA').onchange = () => { cmpRender(0); if (CMP.last) cmpProbe(CMP.last); if (!CMP.drawing && CMP.zone.length >= 3) cmpZoneStats(); };
 $('cmpSelB').onchange = () => { cmpRender(1); if (CMP.last) cmpProbe(CMP.last); if (!CMP.drawing && CMP.zone.length >= 3) cmpZoneStats(); };
 $('cmpClose').onclick = () => { $('cmpDrawClear').click(); $('cmp').hidden = true; CMP.maps.forEach(m => m.remove()); CMP.maps = []; };
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('cmp').hidden) $('cmpClose').click(); });
 
+
+// ---------- Carte Farmstar importée, zones et bandes d'essai enregistrées ----------
+// carte Farmstar : polygones ou points avec une dose, ramenés sur la grille de la parcelle (meta 'fsmap|parcelle|campagne')
+// essais : zones dessinées et bandes, gardées par parcelle (meta 'trials'), synchronisées, comparables au rendement
+S.fsmaps = []; S.trials = [];
+async function loadTrials() {
+  try { const m = await DB.get('meta', 'trials'); S.trials = (m && m.list) || []; } catch (e) { S.trials = []; }
+  try { S.fsmaps = (await DB.all('meta')).filter(x => /^fsmap\|/.test(x.k)); } catch (e) { S.fsmaps = []; }
+}
+async function saveTrials() { await DB.put('meta', { k: 'trials', list: S.trials }); }
+const fieldTrials = () => S.field ? S.trials.filter(t => t.fieldId === S.field.id) : [];
+function fsAttr(props) {
+  const keys = Object.keys(props || {}).filter(k => Number.isFinite(+props[k]) && props[k] !== '' && props[k] !== null);
+  return keys.find(k => /dose|rate|taux|qte|quant|azote|^n$|^n_|valeur|value|preco/i.test(k)) || keys.find(k => !/^(id|fid|objectid|zone|class|surf|area|ha)/i.test(k)) || keys[0];
+}
+$('inFs').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f || !S.field) return;
+  try {
+    let gj = /\.zip$/i.test(f.name) ? await shp(await f.arrayBuffer()) : JSON.parse(await f.text());
+    if (Array.isArray(gj)) gj = { features: gj.flatMap(x => x.features) };
+    const feats = (gj.features || []).filter(x => x.geometry); if (!feats.length) throw new Error('aucune forme lue');
+    const attr = fsAttr(feats[0].properties); if (!attr) throw new Error('aucune colonne de dose');
+    const g = S.g, n = g.nx * g.ny, grid = new Float32Array(n).fill(NaN), sum = new Float32Array(n), cnt = new Uint16Array(n);
+    let pts = 0;
+    for (const ft of feats) {
+      const v = +ft.properties[attr]; if (!Number.isFinite(v)) continue;
+      const G = ft.geometry, polys = G.type === 'Polygon' ? [G.coordinates] : G.type === 'MultiPolygon' ? G.coordinates : [];
+      if (Math.abs((polys[0] || [[[0, 0]]])[0][0][0]) > 180) throw new Error('coordonnées non géographiques : exportez en WGS84');
+      for (const rings of polys) { const z = new Int16Array(n); C.burnPolygon(z, g, S.mask, rings, 1); for (let k = 0; k < n; k++) if (z[k]) grid[k] = v; }
+      if (G.type === 'Point') { const c = C.cellOf(g, G.coordinates[0], G.coordinates[1]); if (c >= 0 && S.mask[c]) { sum[c] += v; cnt[c]++; pts++; } }
+    }
+    if (pts) for (let k = 0; k < n; k++) if (cnt[k]) grid[k] = sum[k] / cnt[k];
+    const d = C.describe(grid); if (!d.n) throw new Error('la carte ne recouvre pas la parcelle');
+    const rec = { k: `fsmap|${S.field.id}|${bioCamp()}`, fieldId: S.field.id, camp: bioCamp(), attr, name: f.name, grid };
+    await DB.put('meta', rec); await loadTrials(); renderBio();
+    flash(`Carte Farmstar importée (colonne « ${attr} ») : ${fmt(d.mean, 0)} kg N/ha en moyenne. Elle est dans Comparer.`, 7000);
+  } catch (err) { flash('Carte Farmstar : ' + err.message, 8000); }
+};
+const curFs = () => S.field && S.fsmaps.find(x => x.fieldId === S.field.id && x.camp === bioCamp());
+function renderFsInfo() {
+  const m = curFs(); if (!$('fsInfo')) return;
+  $('fsInfo').innerHTML = m ? `Carte Farmstar importée (${esc(m.name)}) : <b>${fmt(C.describe(m.grid).mean, 0)} kg N/ha</b> en moyenne, visible dans Comparer et utilisée pour les bandes d'essai. <button class="linkbtn" id="fsDel">Retirer</button>` : '';
+  const b = $('fsDel'); if (b) b.onclick = async () => { await DB.del('meta', m.k); await loadTrials(); renderBio(); };
+}
+// rectangle de largeur w (m) autour du segment A–B
+function stripRing(A, B, w) {
+  const lat = (A[1] + B[1]) / 2, mx = C.mPerDegLon(lat), my = C.mPerDegLat(lat);
+  const dx = (B[0] - A[0]) * mx, dy = (B[1] - A[1]) * my, L = Math.hypot(dx, dy) || 1, nx = -dy / L * w / 2, ny = dx / L * w / 2;
+  const o = (P, s) => [P[0] + s * nx / mx, P[1] + s * ny / my];
+  return [o(A, 1), o(B, 1), o(B, -1), o(A, -1), o(A, 1)];
+}
+function ringMean(grid, ring) {
+  const g = S.g; let s = 0, n = 0;
+  for (let j = 0; j < g.ny; j++) for (let i = 0; i < g.nx; i++) { const k = j * g.nx + i; if (!S.mask[k] || !Number.isFinite(grid[k])) continue; const c = C.cellCenter(g, i, j); if (C.pointInPolygon(c[0], c[1], [ring])) { s += grid[k]; n++; } }
+  return n ? s / n : NaN;
+}
+// une bande ou zone d'essai devient une zone dessinée de la modulation, avec sa dose
+async function trialToRx(t) {
+  if (!S.zones) S.zones = { fieldId: S.field.id, base: new Int16Array(S.g.nx * S.g.ny), defs: [], drawn: [] };
+  let def = S.zones.defs.find(d => d.trial === t.id);
+  if (!def) { def = { id: Math.max(99, ...S.zones.defs.map(d => d.id)) + 1, name: t.name, color: [142, 68, 173], trial: t.id }; S.zones.defs.push(def); S.zones.drawn.push({ target: def.id, rings: [t.ring] }); }
+  await saveZones();
+  if (Number.isFinite(t.dose)) { const rx = rxState(); rx.doses[def.id] = t.dose; await saveRx(); }
+}
+$('btnStrip').onclick = () => {
+  if (!S.field) return;
+  S.drawing = { pts: [], mode: 'strip' };
+  $('drawTarget').hidden = true; $('drawbar').classList.add('on'); map.getCanvas().style.cursor = 'crosshair';
+  if (window.innerWidth < 760) $('map').scrollIntoView({ behavior: 'smooth' });
+  renderDraw();
+};
+async function stripDone(A, B) {
+  const w = Math.max(3, +$('trWidth').value || 24), ring = stripRing(A, B, w);
+  let dose = parseFloat($('trDose').value);
+  const fs = curFs();
+  if (!Number.isFinite(dose) && fs) dose = Math.round(ringMean(fs.grid, ring) / 5) * 5;
+  const nth = fieldTrials().filter(t => t.kind === 'bande').length + 1;
+  const t = { id: 't' + Date.now().toString(36), fieldId: S.field.id, kind: 'bande', name: $('trName').value.trim() || `Bande ${nth}${Number.isFinite(dose) ? ' · ' + dose + ' kg N' : ''}`, ring, width: w, dose: Number.isFinite(dose) ? dose : undefined, camp: bioCamp(), created: new Date().toISOString() };
+  S.trials.push(t); await saveTrials(); await trialToRx(t);
+  showZones(); renderZones(); renderRx(); openTab('modulation');
+  flash(Number.isFinite(dose) ? `${t.name} ajoutée à la modulation (${dose} kg N/ha).` : `${t.name} ajoutée : indiquez sa dose dans le tableau des zones.`, 6000);
+}
+function renderTrials() {
+  const L = fieldTrials(); if (!$('trList')) return;
+  $('trList').innerHTML = L.length ? `<div class="scroll"><table><thead><tr><th>Bande ou zone</th><th>Campagne</th><th>Dose</th><th></th></tr></thead><tbody>${L.map(t => `<tr><td>${esc(t.name)}</td><td>${t.camp ? (t.camp - 1) + '–' + t.camp : ''}</td><td>${Number.isFinite(t.dose) ? t.dose + ' kg N' : '–'}</td><td><button class="btn small ghost" data-trx="${esc(t.id)}">Dans la modulation</button> <button class="btn small danger" data-trdel="${esc(t.id)}" aria-label="Supprimer">✕</button></td></tr>`).join('')}</tbody></table></div>` : '';
+}
+document.addEventListener('click', async e => {
+  const a = e.target.closest('[data-trx]'), d = e.target.closest('[data-trdel]');
+  if (a) { const t = S.trials.find(x => x.id === a.dataset.trx); if (t) { await trialToRx(t); showZones(); renderZones(); renderRx(); } }
+  if (d) {
+    const t = S.trials.find(x => x.id === d.dataset.trdel); if (!t || !confirm(`Supprimer « ${t.name} » ?`)) return;
+    S.trials = S.trials.filter(x => x !== t); await saveTrials();
+    if (S.zones) { const def = S.zones.defs.find(x => x.trial === t.id); if (def) { S.zones.defs = S.zones.defs.filter(x => x !== def); S.zones.drawn = S.zones.drawn.filter(x => x.target !== def.id); await saveZones(); } }
+    showZones(); renderZones(); renderRx();
+  }
+});
+// Comparer : enregistrer la zone dessinée, rouvrir une zone ou une bande enregistrée
+function renderCmpTrials() {
+  const L = fieldTrials();
+  $('cmpTrials').hidden = !L.length;
+  $('cmpTrials').innerHTML = '<option value="">Zones enregistrées…</option>' + L.map(t => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('');
+}
+$('cmpSave').onclick = async () => {
+  if (CMP.zone.length < 3) return;
+  const name = prompt('Nom de la zone (ex. mouillère, bande témoin…)', `Zone ${fieldTrials().filter(t => t.kind === 'zone').length + 1}`); if (!name) return;
+  S.trials.push({ id: 't' + Date.now().toString(36), fieldId: S.field.id, kind: 'zone', name: name.trim(), ring: C.closeRing(CMP.zone.slice()), camp: bioCamp(), created: new Date().toISOString() });
+  await saveTrials(); renderCmpTrials(); renderTrials(); flash('Zone enregistrée : retrouvez-la dans « Zones enregistrées », par exemple sur la carte de rendement de la prochaine récolte.', 6000);
+};
+$('cmpTrials').onchange = () => {
+  const t = S.trials.find(x => x.id === $('cmpTrials').value); if (!t) return;
+  CMP.drawing = false; CMP.zone = t.ring.slice(0, -1); $('cmpDraw').classList.remove('on'); $('cmpDrawOk').hidden = true; $('cmpDrawClear').hidden = false;
+  cmpZoneShow(); cmpZoneStats();
+  const h = $('cmpZone').querySelector('b'); if (h) h.textContent = h.textContent.replace('Zone dessinée', t.name);
+};
 // ---------- Modulation ----------
 const RXU = { N: 'kg N/ha', SG: 'grains/ha', SK: 'kg/ha' };
 const rxUnit = () => $('rxType').value === 'X' ? ($('rxUnit').value || 'u/ha') : RXU[$('rxType').value];
@@ -2533,7 +2660,7 @@ function rxState() {
   return S.rx;
 }
 function renderRx() {
-  renderPreco();
+  renderPreco(); renderTrials();
   const ok = S.field && S.zones && zoneDefs(S.zones).length;
   $('mNoZones').hidden = !!ok; $('mBody').hidden = !ok;
   if (!ok) return;
@@ -2955,7 +3082,7 @@ $('btnCopyToken').onclick = async () => {
   try { await DB.open(); } catch (e) { flash('Stockage local indisponible dans ce navigateur.', 10000); return; }
   try { const m = await DB.get('meta', 'carnet'); if (m) { CARNET.data = m.data; CARNET.when = new Date(m.when); } } catch (e) {}
   await fixS2Offset();
-  await loadSamples(); await loadRefs(); await loadCals(); await loadDfe(); await loadInnPar(); await refreshBioAll();
+  await loadSamples(); await loadRefs(); await loadCals(); await loadDfe(); await loadInnPar(); await loadTrials(); await refreshBioAll();
   // calcule et garde tous les calages disponibles (pesées et références de toutes les campagnes)
   try {
     const seen = new Set();

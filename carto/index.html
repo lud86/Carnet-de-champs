@@ -107,7 +107,7 @@ th{font-weight:600;color:var(--mute)}
   <button class="btn small" id="btnCmp" title="Comparer deux cartes côte à côte">Comparer</button>
 </header>
 <div id="cmp" hidden>
-  <div class="cmp-head"><b id="cmpTitle">Comparer deux cartes</b><span class="row" style="margin:0;gap:6px;flex-wrap:nowrap"><button class="btn small ghost" id="cmpDraw">Dessiner une zone</button><button class="btn small" id="cmpDrawOk" hidden>Terminer la zone</button><button class="btn small ghost" id="cmpDrawClear" hidden>Effacer</button><button class="btn small ghost" id="cmpClose">Fermer</button></span></div>
+  <div class="cmp-head"><b id="cmpTitle">Comparer deux cartes</b><span class="row" style="margin:0;gap:6px;flex-wrap:wrap;justify-content:flex-end"><button class="btn small ghost" id="cmpDraw">Dessiner une zone</button><button class="btn small" id="cmpDrawOk" hidden>Terminer la zone</button><button class="btn small ghost" id="cmpDrawClear" hidden>Effacer</button><button class="btn small ghost" id="cmpSave" hidden>Enregistrer la zone</button><select id="cmpTrials" aria-label="Zones enregistrées" style="width:auto;min-height:34px;font-size:14px" hidden></select><button class="btn small ghost" id="cmpClose">Fermer</button></span></div>
   <div class="cmp-panes">
     <div class="cmp-pane"><select id="cmpSelA" aria-label="Carte de gauche"></select><div class="cmp-map" id="cmpMapA"></div><div class="cmp-leg" id="cmpLegA"></div></div>
     <div class="cmp-pane"><select id="cmpSelB" aria-label="Carte de droite"></select><div class="cmp-map" id="cmpMapB"></div><div class="cmp-leg" id="cmpLegB"></div></div>
@@ -242,6 +242,9 @@ th{font-weight:600;color:var(--mute)}
               <button class="btn small ghost" id="innReset">Valeurs par défaut</button>
             </details>
           </div>
+          <label for="inFs">Carte Farmstar de la parcelle (shapefile .zip ou GeoJSON, facultatif)</label>
+          <input type="file" id="inFs" accept=".zip,.geojson,.json">
+          <div id="fsInfo" class="hint"></div>
         </div>
         <div id="bioSpring" class="empty" hidden></div>
         <div id="bioMain">
@@ -331,7 +334,7 @@ th{font-weight:600;color:var(--mute)}
           </div>
           <div class="scroll" id="sampleList"></div>
         </div>
-        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-08-8</p>
+        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-08-9</p>
       </div>
     </section>
 
@@ -454,6 +457,15 @@ th{font-weight:600;color:var(--mute)}
           <div><label for="rxMin">Dose mini</label><input type="number" id="rxMin" value="0"></div>
           <div><label for="rxMax">Dose maxi</label><input type="number" id="rxMax" value="250"></div>
         </div>
+        <h2>Bandes d'essai</h2>
+        <p class="hint">Tracez une bande sur la carte (début puis fin, dans le sens du passage) : elle reçoit sa propre dose dans la modulation, par exemple la dose Farmstar ou un témoin. Les bandes et les zones enregistrées restent en mémoire pour les comparer ensuite au rendement (écran Comparer).</p>
+        <div class="row">
+          <div><label for="trName">Nom</label><input type="text" id="trName" placeholder="Bande Farmstar"></div>
+          <div><label for="trWidth">Largeur (m)</label><input type="number" id="trWidth" value="24" min="3" max="60"></div>
+          <div><label for="trDose">Dose de la bande</label><input type="number" id="trDose" placeholder="vide = carte Farmstar"></div>
+        </div>
+        <button class="btn ghost" id="btnStrip">Tracer une bande</button>
+        <div id="trList"></div>
         <div class="kpi" id="rxKpi"></div>
         <div class="row">
           <button class="btn" id="btnShp">Exporter le shapefile</button>
@@ -484,7 +496,7 @@ th{font-weight:600;color:var(--mute)}
 <script src="lib/proj4.js"></script>
 <script src="lib/shp.min.js"></script>
 <script src="lib/jszip.min.js"></script>
-<script src="core.js?v=2026-12-08-8"></script>
-<script src="app.js?v=2026-12-08-8"></script>
+<script src="core.js?v=2026-12-08-9"></script>
+<script src="app.js?v=2026-12-08-9"></script>
 </body>
 </html>
