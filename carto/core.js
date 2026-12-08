@@ -493,6 +493,17 @@
     for (let n = 0; n < 5; n++) { const w = LAI_W[n]; let s = w[0]; for (let i = 0; i < 11; i++) s += w[i + 1] * x[i]; out += LAI_L2[n + 1] * tansig(s); }
     return 0.5 * (out + 1) * (14.4675094548151 - 0.000319182538301) + 0.000319182538301;
   }
+  // contenu en chlorophylle du couvert (CCC, µg/cm² de sol, soit g/m² × 100) : réseau LAI_Cab du processeur
+  // biophysique de l'ESA (SNAP / S2ToolBox, Weiss & Baret), mêmes entrées normalisées que le LAI
+  const CAB_W = [[4.24229967015519, 0.40039655525658, 0.607936279259404, 0.137468650780226, -2.95586657346164, -3.18674668772957, 2.20680075124643, -0.313784336139636, 0.256063547510639, -0.071613219805105, 0.510113504210111, 0.142813982138661], [-0.259569088225796, -0.250781102414872, 0.439086302920381, -1.1605909375223, -1.86193525026961, 0.981359868451638, 1.63423083425484, -0.872527934645577, 0.448240475035072, 0.037078083501217, 0.030044189670404, 0.005956686619403], [3.13039262733836, 0.552080132568747, -0.502919673166901, 6.10504192496623, -1.2943861191408, -1.0599563883528, -1.39409290241882, 0.324752732710706, -1.75887182282768, -0.036663679860328, -0.183105291400739, -0.038145312117381], [0.77442357718162, 0.211591184882422, -0.248788896074327, 0.887151598039092, 1.14367589557141, -0.753968830338323, -1.18545695307676, 0.541897860471577, -0.252685834607768, -0.023414901078143, -0.046022503549557, -0.006570284080657], [2.58427664853461, 0.254790234231378, -0.724968611431065, 0.731872806026834, 2.30345382102127, -0.849907966921912, -6.42531550053727, 2.23884455845903, -0.19993757429799, 0.097303331714567, 0.334528254938326, 0.113075306591838]];
+  const CAB_L2 = [0.463426463933822, -0.35276004059919, -0.603407399151276, 0.135099379384275, -1.73567312385193, -0.147546813318256];
+  function cccS2(b, viewZen, sunZen, sunAz, viewAz) {
+    const x = b.map((v, i) => nrm(v, LAI_NORM[i][0], LAI_NORM[i][1]));
+    x.push(nrm(Math.cos(viewZen * RAD), 0.918595400582046, 1), nrm(Math.cos(sunZen * RAD), 0.342022871159208, 0.936206429175402), Math.cos((sunAz - viewAz) * RAD));
+    let out = CAB_L2[0];
+    for (let n = 0; n < 5; n++) { const w = CAB_W[n]; let s = w[0]; for (let i = 0; i < 11; i++) s += w[i + 1] * x[i]; out += CAB_L2[n + 1] * tansig(s); }
+    return 0.5 * (out + 1) * (873.908222110306 - 0.007426692959872) + 0.007426692959872;
+  }
   // Régression linéaire y = a + b·x, avec R² et erreur quadratique moyenne
   function linfit(xs, ys) {
     const n = xs.length; if (n < 2) return null;
@@ -549,7 +560,7 @@
   const Core = {
     mPerDegLat, mPerDegLon, LocalPlane, parseFieldTxt, parseBoundaryTxt, parseKml, parseSectionsTxt, closeRing,
     pointInRing, pointInPolygon, bboxOf, polygonAreaHa, makeGrid, cellCenter, gridMask, cellOf, sampleToGrid,
-    finite, quantile, describe, kmeans1d, classify, majorityFilter, fillGaps, burnPolygon, zoneStats,
+    finite, quantile, describe, cccS2, kmeans1d, classify, majorityFilter, fillGaps, burnPolygon, zoneStats,
     guessYieldAttr, guessUnitFactor, parseCsv, cleanYield, idwToGrid, gridToRects, writeShapefile, isClockwise,
     ndviColor, relColor, seqColor, terrainColor, classColor, DRAWN, laiS2, linfit, gridAt, nCritPct, nFromDM
   };

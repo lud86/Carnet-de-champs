@@ -213,8 +213,35 @@ th{font-weight:600;color:var(--mute)}
           <label for="bioVar">Variété de la parcelle</label>
           <input type="text" id="bioVar" list="bioVarList" autocomplete="off" placeholder="ex. LG ABSALON">
           <datalist id="bioVarList"></datalist>
-          <label for="bioDoseMoy">Dose moyenne de la parcelle (facultatif, kg N/ha)</label>
-          <input type="number" id="bioDoseMoy" min="0" max="150" step="5" placeholder="vide = estimée par le calage">
+          <label for="fmMeth">Méthode de calcul de la dose</label>
+          <select id="fmMeth"><option value="inn">INN satellite : biomasse + chlorophylle, courbe de Justes (sans calage)</option><option value="cal">Calage sur les références Farmstar</option></select>
+          <div id="fmCalBox">
+            <label for="bioDoseMoy">Dose moyenne de la parcelle (facultatif, kg N/ha)</label>
+            <input type="number" id="bioDoseMoy" min="0" max="150" step="5" placeholder="vide = estimée par le calage">
+          </div>
+          <div id="fmInnBox">
+            <div class="row">
+              <div><label for="fmObj">Objectif (q/ha)</label><input type="number" id="fmObj" min="30" max="130" step="5" placeholder="80"></div>
+              <div><label for="fmDeb">Débouché</label><select id="fmDeb"><option value="proteine">Blé protéines (INN visé 0,9)</option><option value="ameliorant">Améliorant (INN visé 1)</option></select></div>
+            </div>
+            <label for="fmApp">Apports d'azote déjà faits (date et kg N/ha, séparés par « ; »)</label>
+            <input type="text" id="fmApp" placeholder="28/02/2026 48 ; 20/03/2026 40">
+            <label for="fmTot">Dose totale prévue au bilan (facultatif, kg N/ha)</label>
+            <input type="number" id="fmTot" min="0" max="350" step="5" placeholder="plafonne la dose au reste du bilan">
+            <details><summary>Paramètres de l'INN</summary>
+              <p class="hint">Valeurs par défaut issues de la littérature, à affiner avec des prélèvements de plantes analysés (biomasse et teneur en azote). Communs à toutes les parcelles.</p>
+              <div class="row">
+                <div><label for="innM">Biomasse (t MS/ha) par point de LAI</label><input type="number" id="innM" step="0.1" min="0.5" max="2.5"></div>
+                <div><label for="innK">Azote absorbé (kg N/ha) par µg/cm² de chlorophylle</label><input type="number" id="innK" step="0.05" min="0.2" max="1.5"></div>
+              </div>
+              <div class="row">
+                <div><label for="innHi">Biomasse à floraison (t MS/ha) par quintal d'objectif</label><input type="number" id="innHi" step="0.01" min="0.08" max="0.2"></div>
+                <div><label for="innSoil">Azote fourni par le sol jusqu'à floraison (kg N/ha)</label><input type="number" id="innSoil" step="5" min="0" max="80"></div>
+                <div><label for="innCau">Efficacité de l'apport (CAU)</label><input type="number" id="innCau" step="0.05" min="0.4" max="1"></div>
+              </div>
+              <button class="btn small ghost" id="innReset">Valeurs par défaut</button>
+            </details>
+          </div>
         </div>
         <div id="bioSpring" class="empty" hidden></div>
         <div id="bioMain">
@@ -304,7 +331,7 @@ th{font-weight:600;color:var(--mute)}
           </div>
           <div class="scroll" id="sampleList"></div>
         </div>
-        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-08-7</p>
+        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-08-8</p>
       </div>
     </section>
 
@@ -457,7 +484,7 @@ th{font-weight:600;color:var(--mute)}
 <script src="lib/proj4.js"></script>
 <script src="lib/shp.min.js"></script>
 <script src="lib/jszip.min.js"></script>
-<script src="core.js?v=2026-12-08-7"></script>
-<script src="app.js?v=2026-12-08-7"></script>
+<script src="core.js?v=2026-12-08-8"></script>
+<script src="app.js?v=2026-12-08-8"></script>
 </body>
 </html>

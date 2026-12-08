@@ -75,3 +75,7 @@ Bouton « Comparer » (en-tête) : deux cartes synchronisées de la parcelle (d�
 ## Zones de potentiel sur plusieurs années
 
 Onglet Zones. Chaque année est ramenée à la médiane de la parcelle (100 %), ce qui rend les cultures comparables ; le rendement sert en priorité, le NDVI au pic de l'année (remis à l'échelle de la dispersion des rendements) complète là où la carte de rendement manque. Filtre par culture (ex. blé seulement). Classes : faible et stable, moyen, fort et stable, instable (écart entre années au-dessus du seuil). Tableau année par année ; couches « Potentiel pluriannuel » et « Écart entre années » disponibles dans Comparer, et zones utilisables pour la modulation.
+
+## Blé fin montaison : méthode INN (sans calage)
+
+Biomasse W = m × LAI (1,2 t MS/ha par point de LAI par défaut) ; azote absorbé QN = k × chlorophylle du couvert (réseau LAI_Cab du processeur biophysique ESA, 0,6 kg N/ha par µg/cm² par défaut) ; INN = QN / (10 × W × Nc(W)), Nc de Justes (5,35·W^-0,442). Dose = (INN visé × besoin à floraison − QN − fourniture du sol) / CAU, besoin pour une biomasse à floraison de 0,13 × objectif (q/ha), INN visé 0,9 (protéines) ou 1 (améliorant), plafonnée au reste du bilan (dose totale prévue − apports). Alerte si le dernier apport a moins de 20 jours à la date de l'image ou moins de 15 mm de pluie (Open-Meteo). Paramètres modifiables, à affiner avec des prélèvements de plantes ; le calage sur les références Farmstar reste disponible.

@@ -561,7 +561,7 @@ async function ghSync(manual, replace) {
     await DB.req('meta', 'readwrite', st => st.put({ k: 'gh-sync', when: new Date().toISOString() }));
     if (n) {
       const cur = S.field && S.field.id;
-      await loadSamples(); await loadRefs(); await loadCals(); await loadDfe(); await refreshBioAll(); await loadFields();
+      await loadSamples(); await loadRefs(); await loadCals(); await loadDfe(); await loadInnPar(); await refreshBioAll(); await loadFields();
       if (cur && S.fields.some(f => f.id === cur)) await selectField(cur, true); else { S.field = null; await loadFields(); }
       refreshAll();
     }
@@ -609,7 +609,7 @@ async function ghRestore(sha, mode) {
     }
     await DB.req('meta', 'readwrite', x => x.put({ k: 'del-log', map: del }));
     const cur = S.field && S.field.id;
-    await loadSamples(); await loadRefs(); await loadCals(); await loadDfe(); await refreshBioAll(); await loadFields();
+    await loadSamples(); await loadRefs(); await loadCals(); await loadDfe(); await loadInnPar(); await refreshBioAll(); await loadFields();
     if (cur && S.fields.some(f => f.id === cur)) await selectField(cur, true);
     refreshAll(); status('');
     flash(`${n} élément(s) récupéré(s) de la sauvegarde du ${new Date(obj.date).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })}. Envoi vers l'autre appareil…`, 7000);
@@ -995,7 +995,7 @@ async function processBio(item, gArg, mArg) {
   const sunAz = Number.isFinite(pr['view:sun_azimuth']) ? pr['view:sun_azimuth'] : 165;
   const viewZen = Number.isFinite(pr['view:incidence_angle']) ? pr['view:incidence_angle'] : Number.isFinite(pr['view:off_nadir']) ? pr['view:off_nadir'] : 5;
   const viewAz = Number.isFinite(pr['view:azimuth']) ? pr['view:azimuth'] : 105;
-  const n = g.nx * g.ny, lai = new Float32Array(n).fill(NaN), ndre = new Float32Array(n).fill(NaN), ndvi = new Float32Array(n).fill(NaN), cire = new Float32Array(n).fill(NaN);
+  const n = g.nx * g.ny, ccc = new Float32Array(n).fill(NaN), lai = new Float32Array(n).fill(NaN), ndre = new Float32Array(n).fill(NaN), ndvi = new Float32Array(n).fill(NaN), cire = new Float32Array(n).fill(NaN);
   let inF = 0, ok = 0;
   for (let k = 0; k < n; k++) {
     if (!m[k]) continue; inF++;
@@ -1011,9 +1011,10 @@ async function processBio(item, gArg, mArg) {
     // indice de chlorophylle red-edge (Gitelson) : B8A / B5 − 1, suit la teneur en chlorophylle du couvert
     if (b[2] > 0.005) cire[k] = b[5] / b[2] - 1;
     lai[k] = Math.max(0, C.laiS2(b, viewZen, sunZen, sunAz, viewAz));
+    ccc[k] = Math.max(0, C.cccS2(b, viewZen, sunZen, sunAz, viewAz));
     ok++;
   }
-  return { valid: inF ? ok / inF : 0, lai, ndre, ndvi, cire };
+  return { valid: inF ? ok / inF : 0, lai, ndre, ndvi, cire, ccc };
 }
 $('btnBio').onclick = async () => {
   if (!S.field) return;
@@ -1060,7 +1061,7 @@ async function computeBio(it) {
   status(`Calcul du LAI (10 bandes) — image du ${frDate(it.properties.datetime)}…`);
   const r = await processBio(it);
   if (!r) throw new Error('image hors de la parcelle');
-  const rec = { key: `${S.field.id}|${bioCamp()}|${bioStage()}`, fieldId: S.field.id, camp: bioCamp(), stage: bioStage(), v: 3, sceneId: it.id, date: it.properties.datetime, valid: r.valid, index: (curBio() || {}).index || defaultIndex(bioStage()), crop: bioCrop(), variety: (curBio() || {}).variety || $('bioVar').value.trim().toUpperCase() || undefined, lai: r.lai, ndre: r.ndre, ndvi: r.ndvi, cire: r.cire };
+  const rec = { key: `${S.field.id}|${bioCamp()}|${bioStage()}`, fieldId: S.field.id, camp: bioCamp(), stage: bioStage(), v: 3, sceneId: it.id, date: it.properties.datetime, valid: r.valid, index: (curBio() || {}).index || defaultIndex(bioStage()), crop: bioCrop(), variety: (curBio() || {}).variety || $('bioVar').value.trim().toUpperCase() || undefined, doseMoy: (curBio() || {}).doseMoy, fm: (curBio() || {}).fm, lai: r.lai, ndre: r.ndre, ndvi: r.ndvi, cire: r.cire, ccc: r.ccc };
   await DB.put('bio', rec);
   S.bio = (S.bio || []).filter(b => b.key !== rec.key).concat(rec);
   await refreshBioAll();
@@ -1170,6 +1171,50 @@ function bioCalOf(b, unitPref) {
 }
 // fin montaison sans calage : si la dose moyenne est saisie, la carte module quand même autour d'elle (pente des cartes Farmstar)
 function manualFm(b) { return b && b.stage === 'FM' && Number.isFinite(b.doseMoy) ? { unit: 'dose', index: 'lai', crop: bCrop(b), stage: 'FM', camp: b.camp, a: NaN, b: NaN, n: 0, r2: NaN, rmse: NaN, manual: true } : null; }
+// ---------- INN fin montaison (sans calage) ----------
+// biomasse W = m × LAI ; azote absorbé QN = k × chlorophylle du couvert (réseau ESA) ; INN = QN / (10 × W × Nc(W)),
+// Nc courbe de dilution du blé (Justes 1994). Dose = (INN visé × besoin à floraison − QN − sol) / CAU,
+// besoin à floraison pour une biomasse de (objectif × hi) t/ha, plafonnée au reste du bilan.
+const INN_DEF = { m: 1.2, k: 0.6, hi: 0.13, soil: 20, cau: 0.8 };
+S.innPar = Object.assign({}, INN_DEF);
+async function loadInnPar() { try { const m = await DB.get('meta', 'inn-par'); S.innPar = Object.assign({}, INN_DEF, (m && m.p) || {}); } catch (e) { S.innPar = Object.assign({}, INN_DEF); } }
+const fmMeth = () => { try { return localStorage.getItem('cp-fm-meth') || 'inn'; } catch (e) { return 'inn'; } };
+function fmPar(b) { return Object.assign({ obj: 80, deb: 'proteine', apports: [], doseTot: null }, (b && b.fm) || {}); }
+function parseApports(t) {
+  const out = [];
+  for (const part of String(t || '').split(/[;\n]+/)) {
+    const m = part.trim().match(/^(\d{1,2})[\/.-](\d{1,2})(?:[\/.-](\d{2,4}))?\s*[:=]?\s*(\d+(?:[.,]\d+)?)/); if (!m) continue;
+    const y = m[3] ? (m[3].length === 2 ? 2000 + +m[3] : +m[3]) : bioCamp();
+    out.push({ date: `${y}-${String(m[2]).padStart(2, '0')}-${String(m[1]).padStart(2, '0')}`, n: +m[4].replace(',', '.') });
+  }
+  return out.sort((p, q) => p.date.localeCompare(q.date));
+}
+const fmtApports = L => (L || []).map(a => `${a.date.slice(8, 10)}/${a.date.slice(5, 7)}/${a.date.slice(0, 4)} ${fmt(a.n, 0)}`).join(' ; ');
+function innGrids(b) {
+  if (!b || !b.ccc || !b.lai) return null;
+  const P = S.innPar, F = fmPar(b), n = b.lai.length;
+  const W = new Float32Array(n).fill(NaN), QN = new Float32Array(n).fill(NaN), INN = new Float32Array(n).fill(NaN), D = new Float32Array(n).fill(NaN);
+  const Wf = F.obj * P.hi, tgt = F.deb === 'ameliorant' ? 1 : 0.9, need = tgt * 10 * Wf * C.nCritPct('ble', Wf);
+  const done = F.apports.reduce((s, a) => s + a.n, 0), rest = Number.isFinite(F.doseTot) && F.doseTot > 0 ? Math.max(0, F.doseTot - done) : Infinity;
+  for (let k = 0; k < n; k++) {
+    const l = b.lai[k], c = b.ccc[k]; if (!Number.isFinite(l) || !Number.isFinite(c)) continue;
+    const w = Math.max(0.05, P.m * l), q = P.k * c; W[k] = w; QN[k] = q; INN[k] = q / (10 * w * C.nCritPct('ble', w));
+    D[k] = b.ndvi && b.ndvi[k] < FM_NDVI0 ? 0 : Math.min(150, rest, Math.max(0, (need - q - P.soil) / P.cau));
+  }
+  return { W, QN, INN, D, need, tgt, Wf, rest, done };
+}
+const innClass = v => !Number.isFinite(v) ? '–' : v < 0.6 ? 'très faible' : v < 0.75 ? 'faible' : v < 0.9 ? 'moyenne' : v < 1.1 ? 'normale' : 'élevée';
+// pluie entre le dernier apport et l'image (Open-Meteo, archive ERA5), mise en cache
+S.rain = {};
+async function rainBetween(lat, lon, a, b) {
+  const k = [lat.toFixed(2), lon.toFixed(2), a, b].join('|'); if (k in S.rain) return S.rain[k];
+  try {
+    const r = await fetch(`https://archive-api.open-meteo.com/v1/archive?latitude=${lat.toFixed(3)}&longitude=${lon.toFixed(3)}&start_date=${a}&end_date=${b}&daily=precipitation_sum&timezone=Europe%2FParis`);
+    const j = await r.json(), v = (j.daily && j.daily.precipitation_sum || []).filter(Number.isFinite);
+    S.rain[k] = v.length ? v.reduce((s, x) => s + x, 0) : null;
+  } catch (e) { S.rain[k] = null; }
+  return S.rain[k];
+}
 function nGrid(b, cal) { const g = bioGrid(b, cal); for (let k = 0; k < g.length; k++) if (Number.isFinite(g[k])) g[k] = nOf(cal.crop, cal.unit, cal.stage, g[k]); return g; }
 function bioGrid(b, cal) {
   const src = b[cal.index]; if (!src) return new Float32Array(0);
@@ -1196,6 +1241,14 @@ function showBio() {
   if (!S.field || !document.querySelector('#tab-biomasse.on')) return;
   bioAutoUnit();
   const b = curBio(); if (!b) { hideGrid(); return; }
+  if (b.stage === 'FM' && fmMeth() === 'inn' && b.ccc) {
+    const ig = innGrids(b), v = S.fmView || 'dose';
+    S.shown = { kind: 'bio' };
+    if (v === 'inn') { const fn = x => C.relColor((x - 0.5) / 0.6); showGrid(ig.INN, fn, { title: `INN fin montaison ${frDate(b.date)}`, fn, min: 0.5, max: 1.1, d: 2 }); }
+    else if (v === 'qn') { const d = C.describe(ig.QN), fn = x => C.relColor((x - d.p5) / (d.p95 - d.p5 || 1)); showGrid(ig.QN, fn, { title: `Azote absorbé ${frDate(b.date)} (kg N/ha)`, fn, min: d.p5, max: d.p95, d: 0 }); }
+    else { const d = C.describe(ig.D), lo = Math.floor(Math.min(d.p5, 30) / 10) * 10, hi = Math.max(lo + 20, Math.ceil(d.p95 / 10) * 10), fn = x => C.relColor(1 - (x - lo) / (hi - lo)); showGrid(ig.D, fn, { title: `Dose INN fin montaison ${frDate(b.date)} (kg N/ha)`, fn, min: lo, max: hi, d: 0 }); }
+    return;
+  }
   const idx = idxOf(b), cal = bioCal(b.camp, b.stage, idx, bCrop(b), bioUnit()) || manualFm(b);
   if (cal) {
     if (cal.unit === 'dose') {
@@ -1220,6 +1273,41 @@ function renderSampleLayer() {
   const camp = bioCamp(), stage = bioStage();
   map.getSource('samples').setData({ type: 'FeatureCollection', features: S.samples.filter(s => s.camp === camp && s.stage === stage).map(s => ({ type: 'Feature', properties: { id: s.id }, geometry: { type: 'Point', coordinates: [s.lon, s.lat] } })) });
 }
+function renderInn(b) {
+  const el = $('bioRes');
+  if (!b) { el.innerHTML = ''; return; }
+  if (!b.ccc) { el.innerHTML = `<p class="hint"><b>Recalculez la biomasse de cette parcelle</b> (supprimez-la puis « Calculer la biomasse ») : la chlorophylle du couvert, nécessaire à l'INN, n'était pas encore calculée sur cette image.</p>`; return; }
+  const ig = innGrids(b), F = fmPar(b), r10 = v => Math.round(v / 10) * 10;
+  const dI = C.describe(ig.INN), dQ = C.describe(ig.QN), dW = C.describe(ig.W), dD = C.describe(ig.D);
+  const img = b.date.slice(0, 10), last = F.apports.length ? F.apports[F.apports.length - 1] : null;
+  const gap = last ? Math.round((Date.parse(img) - Date.parse(last.date)) / 864e5) : null;
+  const warn = [];
+  if (last && gap < 20) warn.push(`<b class="neg">Dernier apport ${gap >= 0 ? gap + ' j avant' : -gap + ' j après'} l'image</b> : il faut au moins 20 jours pour qu'il soit vu par le satellite. Prenez une image plus tardive.`);
+  el.innerHTML = `<div class="kpi"><div><b>${fmt(dI.mean, 2)}</b><span>INN moyen (${innClass(dI.mean)})</span></div><div><b>${fmt(dQ.mean, 0)}</b><span>kg N/ha absorbés</span></div><div><b>${fmt(dW.mean, 1)}</b><span>t MS/ha</span></div></div>
+    <div class="kpi"><div><b>${fmt(r10(dD.mean), 0)}</b><span>kg N/ha conseillés (moyenne)</span></div><div><b>${fmt(r10(dD.p5), 0)}–${fmt(r10(dD.p95), 0)}</b><span>kg N/ha selon les zones</span></div><div><b>${fmt(dI.p5, 2)}–${fmt(dI.p95, 2)}</b><span>INN selon les zones</span></div></div>
+    <label for="fmView">Carte affichée</label><select id="fmView"><option value="dose">Dose conseillée (kg N/ha)</option><option value="inn">INN</option><option value="qn">Azote absorbé (kg N/ha)</option></select>
+    <p class="hint">Besoin à floraison : ${fmt(ig.Wf, 1)} t MS/ha pour ${fmt(F.obj, 0)} q/ha, soit ${fmt(ig.need, 0)} kg N/ha absorbés pour un INN de ${fmt(ig.tgt, 1)}. Dose = (besoin − azote déjà absorbé − ${fmt(S.innPar.soil, 0)} kg du sol) / ${fmt(S.innPar.cau, 2)}${Number.isFinite(ig.rest) ? `, plafonnée au reste du bilan : <b>${fmt(ig.rest, 0)} kg N/ha</b> (${fmt(F.doseTot, 0)} prévus − ${fmt(ig.done, 0)} apportés)` : ''}.</p>
+    ${warn.map(w => `<p class="hint">${w}</p>`).join('')}<p class="hint" id="fmRain"></p>
+    <p class="hint">Estimation sans calage, avec les valeurs de la littérature (Paramètres de l'INN) : à vérifier avec vos protéines et quelques prélèvements de plantes.</p>
+    <button class="btn" id="btnFmRx">Préparer la modulation</button>`;
+  $('fmView').value = S.fmView || 'dose'; $('fmView').onchange = e => { S.fmView = e.target.value; showBio(); };
+  $('btnFmRx').onclick = () => rxFromGrid(ig.D, `Azote fin montaison ${b.camp} (INN)`, 10, 0, 150);
+  if (last && gap >= 0) {
+    const f = S.field, bb = C.bboxOf(f.rings), lat = (bb[1] + bb[3]) / 2, lon = (bb[0] + bb[2]) / 2;
+    rainBetween(lat, lon, last.date, img).then(mm => { const e = $('fmRain'); if (!e) return; e.innerHTML = mm == null ? '' : mm >= 15 ? `Pluie depuis le dernier apport : ${fmt(mm, 0)} mm (au moins 15 mm : apport valorisé).` : `<b class="neg">Seulement ${fmt(mm, 0)} mm de pluie depuis le dernier apport</b> : l'azote n'est peut-être pas encore entré, l'INN est sous-estimé.`; });
+  }
+}
+$('fmMeth').onchange = () => { try { localStorage.setItem('cp-fm-meth', $('fmMeth').value); } catch (e) {} renderBio(); showBio(); };
+async function saveFm(patch) {
+  const b = curBio(); if (!b) return flash("Calculez d'abord l'image de la parcelle.");
+  b.fm = Object.assign(fmPar(b), patch); await DB.put('bio', b); await refreshBioAll(); renderBio(); showBio();
+}
+$('fmObj').onchange = () => { const v = parseFloat($('fmObj').value); saveFm({ obj: Number.isFinite(v) && v > 0 ? v : 80 }); };
+$('fmDeb').onchange = () => saveFm({ deb: $('fmDeb').value });
+$('fmApp').onchange = () => saveFm({ apports: parseApports($('fmApp').value) });
+$('fmTot').onchange = () => { const v = parseFloat($('fmTot').value); saveFm({ doseTot: Number.isFinite(v) && v > 0 ? v : null }); };
+for (const x of ['m', 'k', 'hi', 'soil', 'cau']) $('inn' + x[0].toUpperCase() + x.slice(1)).onchange = async e => { const v = parseFloat(String(e.target.value).replace(',', '.')); S.innPar[x] = Number.isFinite(v) ? v : INN_DEF[x]; await DB.put('meta', { k: 'inn-par', p: S.innPar }); renderBio(); showBio(); };
+$('innReset').onclick = async () => { S.innPar = Object.assign({}, INN_DEF); await DB.put('meta', { k: 'inn-par', p: S.innPar }); renderBio(); showBio(); };
 // dans l'onglet Biomasse, on affiche toujours la valeur qui a un calage (matière verte, sèche ou azote),
 // même si Réglages est resté sur une autre unité
 function bioAutoUnit() {
@@ -1250,6 +1338,10 @@ function renderBio() {
     $('bioVar').value = (b && b.variety) || ($('bioVar').dataset.field === S.field.id ? $('bioVar').value : '');
     $('bioVar').dataset.field = S.field.id;
     $('bioDoseMoy').value = b && Number.isFinite(b.doseMoy) ? b.doseMoy : '';
+    const meth = fmMeth(), F = fmPar(b); $('fmMeth').value = meth; $('fmCalBox').hidden = meth !== 'cal'; $('fmInnBox').hidden = meth !== 'inn';
+    if (document.activeElement !== $('fmApp')) $('fmApp').value = fmtApports(F.apports);
+    $('fmObj').value = b && b.fm && b.fm.obj ? b.fm.obj : ''; $('fmDeb').value = F.deb; $('fmTot').value = Number.isFinite(F.doseTot) ? F.doseTot : '';
+    for (const x of ['m', 'k', 'hi', 'soil', 'cau']) $('inn' + x[0].toUpperCase() + x.slice(1)).value = S.innPar[x];
     const vs = new Set([...(S.refs || []).map(r => r.variety), ...(S.bioAll || []).map(x => x.variety)].filter(Boolean));
     $('bioVarList').innerHTML = [...vs].sort().map(v => `<option value="${esc(v)}">`).join('');
   }
@@ -1274,7 +1366,8 @@ function renderBio() {
         return ou ? `<p class="hint"><b>Un calage existe en ${esc(BUNIT[ou].label.toLowerCase())}</b> : choisissez cette valeur mesurée ci-dessus pour le voir. Ici, aucun calage en ${esc(BUNIT[unit].label.toLowerCase())}.</p>`
           : `<p class="hint">Il faut au moins 3 pesées ou références sur des parcelles qui ont une image pour ce stade (${pairs.length} pour l'instant). En attendant, la carte montre l'indice brut : il donne déjà les zones relatives.</p>`; })();
   const calB = cal || (unit === 'dose' ? manualFm(b) : null);
-  if (b && calB && unit === 'dose') {
+  if (FM && fmMeth() === 'inn') renderInn(b);
+  else if (b && calB && unit === 'dose') {
     const cal = calB, g0 = bioGrid(b, cal), d = C.describe(g0), r10 = v => Math.round(v / 10) * 10;
     const voff = cal.vOff && b.variety ? cal.vOff[b.variety] : undefined;
     $('bioRes').innerHTML = `<div class="kpi"><div><b>${fmt(r10(d.mean), 0)}</b><span>kg N/ha conseillés (moyenne)</span></div><div><b>${fmt(r10(d.p5), 0)}–${fmt(r10(d.p95), 0)}</b><span>kg N/ha selon les zones</span></div><div><b>${fmt(d.cv * 100, 0)} %</b><span>hétérogénéité</span></div></div>
@@ -1290,7 +1383,7 @@ function renderBio() {
   } else $('bioRes').innerHTML = '';
   // une ligne de calage dans l'onglet Biomasse, le détail est dans Réglages
   const src = cal ? [cal.from ? `campagne ${cal.from - 1}–${cal.from}` : null, (S.refs || []).some(r => r.camp === (cal.from || camp) && r.stage === stage) ? 'références' : null, S.samples.some(x => x.camp === (cal.from || camp) && x.stage === stage) ? 'pesées' : null].filter(Boolean).join(', ') : '';
-  $('bioCalLine').innerHTML = BC.spring ? '' : cal
+  $('bioCalLine').innerHTML = BC.spring ? '' : stage === 'FM' && fmMeth() === 'inn' ? 'Dose calculée par l\'INN satellite (biomasse et chlorophylle, courbe de Justes), sans calage. Le calage sur les références Farmstar reste disponible dans « Méthode de calcul ».' : cal
     ? `Calage : ${cal.n} points${src ? ` (${esc(src)})` : ''}, R² ${fmt(cal.r2, 2)}, ± ${fmt(cal.rmse, U.d ? 2 : 0)} ${esc(U.short)}. <button class="linkbtn" data-open="reglages">Réglages</button>`
     : stage === 'FM' ? (b && Number.isFinite(b.doseMoy) ? `Pas de calage fin montaison : la carte module autour de la dose saisie. <button class="linkbtn" data-open="reglages">Caler avec les références</button>`
       : `<b>Pas de calage fin montaison</b> : saisissez ci-dessus la dose moyenne de la parcelle (celle de votre bilan) pour obtenir la carte de dose, ou calculez les références Farmstar des années passées. <button class="linkbtn" data-open="reglages">Réglages</button>`)
@@ -1409,7 +1502,7 @@ $('btnRefRun').onclick = async () => {
       if (best) {
         const it = best.it, res = best.res;
         const old = (S.bioAll || []).find(x => x.fieldId === fl.id && x.camp === camp && x.stage === stage);
-        const rec = { key: `${fl.id}|${camp}|${stage}`, fieldId: fl.id, camp, stage, v: 3, sceneId: it.id, date: it.properties.datetime, valid: res.valid, index: (old && old.index) || defaultIndex(stage), crop, variety: r.variety || (old && old.variety) || undefined, lai: res.lai, ndre: res.ndre, ndvi: res.ndvi, cire: res.cire };
+        const rec = { key: `${fl.id}|${camp}|${stage}`, fieldId: fl.id, camp, stage, v: 3, sceneId: it.id, date: it.properties.datetime, valid: res.valid, index: (old && old.index) || defaultIndex(stage), crop, variety: r.variety || (old && old.variety) || undefined, doseMoy: old && old.doseMoy, fm: old && old.fm, lai: res.lai, ndre: res.ndre, ndvi: res.ndvi, cire: res.cire, ccc: res.ccc };
         await DB.put('bio', rec);
         if (S.field && S.field.id === fl.id) S.bio = (S.bio || []).filter(x => x.key !== rec.key).concat(rec);
         r.sceneId = it.id; r.imgDate = it.properties.datetime; r.valid = res.valid; ok++; done = true;
@@ -1967,6 +2060,10 @@ function layersOfField() {
       }
     }
     L.push({ id: 'l:' + b.key, label: `LAI ${STAGE[b.stage]} ${b.camp}`, grid: b.lai, kind: 'lai', d: 2 });
+    if (b.stage === 'FM' && b.ccc) {
+      const ig = innGrids(b);
+      if (ig) { L.push({ id: 'i:' + b.key, label: `INN fin montaison ${b.camp}`, grid: ig.INN, kind: 'bio', d: 2 }); L.push({ id: 'q:' + b.key, label: `Azote absorbé fin montaison ${b.camp} (kg N/ha)`, grid: ig.QN, kind: 'bio', d: 0 }); L.push({ id: 'id:' + b.key, label: `Dose INN fin montaison ${b.camp} (kg N/ha)`, grid: ig.D, kind: 'bio', d: 0, inv: true }); }
+    }
   }
   if (potYears().length >= 2) {
     const sel = S.zones && S.zones.pot ? new Set(S.zones.pot.years) : null, pc = potCompute(sel);
@@ -2858,7 +2955,7 @@ $('btnCopyToken').onclick = async () => {
   try { await DB.open(); } catch (e) { flash('Stockage local indisponible dans ce navigateur.', 10000); return; }
   try { const m = await DB.get('meta', 'carnet'); if (m) { CARNET.data = m.data; CARNET.when = new Date(m.when); } } catch (e) {}
   await fixS2Offset();
-  await loadSamples(); await loadRefs(); await loadCals(); await loadDfe(); await refreshBioAll();
+  await loadSamples(); await loadRefs(); await loadCals(); await loadDfe(); await loadInnPar(); await refreshBioAll();
   // calcule et garde tous les calages disponibles (pesées et références de toutes les campagnes)
   try {
     const seen = new Set();
