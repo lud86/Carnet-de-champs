@@ -2838,4 +2838,28 @@ async function rematchRefs() {
   } catch (e) { console.warn(e); }
 }
 window.CartoPlaine = { S, DB, selectField, showZones, map };
+// mise à jour automatique : si une nouvelle version de l'appli est en ligne, on synchronise puis on recharge
+(function () {
+  const mine = ((document.querySelector('script[src*="app.js?v="]') || {}).src || '').split('v=')[1];
+  if (!mine) return;
+  let busy = false;
+  async function check() {
+    if (busy || document.visibilityState !== 'visible' || S.bedit || !$('cmp').hidden || ghBusy || /^(INPUT|SELECT|TEXTAREA)$/.test((document.activeElement || {}).tagName || '')) return;
+    busy = true;
+    try {
+      const html = await (await fetch('index.html?t=' + Date.now(), { cache: 'no-store' })).text();
+      const m = html.match(/app\.js\?v=([\w-]+)/);
+      if (m && m[1] !== mine) {
+        let d = false; try { d = !!localStorage.getItem('cp-gh-dirty'); } catch (e) {}
+        if (d && carnetCfg()) await ghSync(false);
+        flash('Nouvelle version de Carto Plaine : rechargement…', 3000);
+        setTimeout(() => location.reload(), 1500);
+      }
+    } catch (e) {}
+    busy = false;
+  }
+  setInterval(check, 300000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') setTimeout(check, 2000); });
+  setTimeout(check, 20000);
+})();
 }
