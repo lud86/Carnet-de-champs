@@ -207,9 +207,9 @@ th{font-weight:600;color:var(--mute)}
           <div><label for="bioStage">Stade</label><select id="bioStage"><option value="EH">Entrée d'hiver</option><option value="SH">Sortie d'hiver</option></select></div>
         </div>
         <div id="bioVarBox" hidden>
-          <label for="bioDfe">Date du stade dernière feuille étalée (DFE)</label>
+          <label for="bioDfe">Date du stade dernière feuille étalée (DFE) de la parcelle <span id="bioDfeSrc" style="font-weight:400;opacity:.75"></span></label>
           <input type="date" id="bioDfe">
-          <p class="hint" style="margin-top:2px">Comme Farmstar, l'appli prend la dernière image dégagée <b>avant</b> cette date. Même date pour toutes les parcelles de la campagne ; ajustez-la si une parcelle est en avance ou en retard.</p>
+          <p class="hint" style="margin-top:2px">Comme Farmstar, l'appli prend l'image dégagée la plus proche de <b>3 semaines avant la DFE</b>. Les références Farmstar importées donnent la date Arvalis de chaque parcelle ; sinon le 20 avril, à ajuster selon la précocité.</p>
           <label for="bioVar">Variété de la parcelle</label>
           <input type="text" id="bioVar" list="bioVarList" autocomplete="off" placeholder="ex. LG ABSALON">
           <datalist id="bioVarList"></datalist>
@@ -304,7 +304,7 @@ th{font-weight:600;color:var(--mute)}
           </div>
           <div class="scroll" id="sampleList"></div>
         </div>
-        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-08-4</p>
+        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-08-5</p>
       </div>
     </section>
 
@@ -457,7 +457,7 @@ th{font-weight:600;color:var(--mute)}
 <script src="lib/proj4.js"></script>
 <script src="lib/shp.min.js"></script>
 <script src="lib/jszip.min.js"></script>
-<script src="core.js?v=2026-12-08-4"></script>
-<script src="app.js?v=2026-12-08-4"></script>
+<script src="core.js?v=2026-12-08-5"></script>
+<script src="app.js?v=2026-12-08-5"></script>
 </body>
 </html>

@@ -287,7 +287,7 @@ async function selectField(id, keepView) {
   S.yields = (await DB.byField('yields', id)).sort((a, b2) => String(b2.date || b2.year).localeCompare(String(a.date || a.year)));
   S.zones = await DB.get('zones', id) || null;
   S.rx = await DB.get('rx', id) || null;
-  S.bio = await DB.byField('bio', id); ndoseState = null;
+  S.bio = await DB.byField('bio', id); ndoseState = null; setBioWindow();
   if (map.getSource('cov')) map.getSource('cov').setData($('optCov').checked && f.coverage ? { type: 'FeatureCollection', features: f.coverage.map(r => ({ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [r] } })) } : EMPTY);
   if (keepView) { refreshAll(); return; }
   hideGrid();
@@ -518,7 +518,7 @@ async function ghSync(manual, replace) {
     await DB.req('meta', 'readwrite', st => st.put({ k: 'gh-sync', when: new Date().toISOString() }));
     if (n) {
       const cur = S.field && S.field.id;
-      await loadSamples(); await loadRefs(); await loadCals(); await refreshBioAll(); await loadFields();
+      await loadSamples(); await loadRefs(); await loadCals(); await loadDfe(); await refreshBioAll(); await loadFields();
       if (cur && S.fields.some(f => f.id === cur)) await selectField(cur, true); else { S.field = null; await loadFields(); }
       refreshAll();
     }
@@ -566,7 +566,7 @@ async function ghRestore(sha, mode) {
     }
     await DB.req('meta', 'readwrite', x => x.put({ k: 'del-log', map: del }));
     const cur = S.field && S.field.id;
-    await loadSamples(); await loadRefs(); await loadCals(); await refreshBioAll(); await loadFields();
+    await loadSamples(); await loadRefs(); await loadCals(); await loadDfe(); await refreshBioAll(); await loadFields();
     if (cur && S.fields.some(f => f.id === cur)) await selectField(cur, true);
     refreshAll(); status('');
     flash(`${n} élément(s) récupéré(s) de la sauvegarde du ${new Date(obj.date).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })}. Envoi vers l'autre appareil…`, 7000);
@@ -861,9 +861,22 @@ S.bio = []; S.samples = []; S.sampling = false;
 function bioCamp() { return +$('bioCamp').value; }
 function bioStage() { return $('bioStage').value; }
 // fin montaison : Farmstar prend l'image juste avant la dernière feuille étalée ; date DFE par campagne (20 avril par défaut)
-function dfeOf(camp) { try { const v = localStorage.getItem('cp-dfe-' + camp); if (/^\d{4}-\d{2}-\d{2}$/.test(v || '')) return v; } catch (e) {} return `${camp}-04-20`; }
+// DFE par parcelle : saisie (synchronisée), sinon celle des références Farmstar de la parcelle, sinon le 20 avril.
+// Farmstar fait son diagnostic environ 3 semaines avant la DFE (2026 : 14 à 29 jours, médiane 21).
+const FM_LEAD = 21;
+S.dfe = {};
+async function loadDfe() { try { const m = await DB.get('meta', 'dfe'); S.dfe = (m && m.map) || {}; } catch (e) { S.dfe = {}; } }
+function dfeSrc(camp, fid) {
+  fid = fid || (S.field && S.field.id);
+  if (fid && S.dfe[camp + '|' + fid]) return { d: S.dfe[camp + '|' + fid], src: 'saisie' };
+  const r = (S.refs || []).find(x => x.fieldId === fid && x.camp === camp && x.stage === 'FM' && x.dfe);
+  if (r) return { d: r.dfe, src: 'Farmstar' };
+  try { const v = localStorage.getItem('cp-dfe-' + camp); if (/^\d{4}-\d{2}-\d{2}$/.test(v || '')) return { d: v, src: 'défaut' }; } catch (e) {}
+  return { d: `${camp}-04-20`, src: 'défaut' };
+}
+function dfeOf(camp, fid) { return dfeSrc(camp, fid).d; }
 const addDays = (d, n) => new Date(Date.parse(d + 'T12:00:00Z') + n * 864e5).toISOString().slice(0, 10);
-function bioWindow(camp, stage) { return stage === 'EH' ? [`${camp - 1}-11-10`, `${camp - 1}-12-20`] : stage === 'FM' ? [`${camp}-03-20`, addDays(dfeOf(camp), 7)] : [`${camp}-01-15`, `${camp}-03-05`]; }
+function bioWindow(camp, stage) { return stage === 'EH' ? [`${camp - 1}-11-10`, `${camp - 1}-12-20`] : stage === 'FM' ? [addDays(dfeOf(camp), -35), addDays(dfeOf(camp), 3)] : [`${camp}-01-15`, `${camp}-03-05`]; }
 function initBio() {
   $('bioCrop').innerHTML = Object.entries(BCROP).map(([k, c]) => `<option value="${k}">${c.label}</option>`).join('');
   try { const c = localStorage.getItem('cp-biocrop'); if (BCROP[c]) $('bioCrop').value = c; } catch (e) {}
@@ -896,8 +909,8 @@ $('bioTalles').onchange = async () => {
   try { await DB.put('meta', { k: `talles|${S.field.id}|${bioCamp()}|${bioStage()}`, v: $('bioTalles').value }); } catch (e) {}
   renderBio();
 };
-$('bioDfe').onchange = () => { const v = $('bioDfe').value; try { if (v) localStorage.setItem('cp-dfe-' + bioCamp(), v); else localStorage.removeItem('cp-dfe-' + bioCamp()); } catch (e) {} setBioWindow(); renderBio(); };
-function setBioWindow() { $('bioDfe').value = dfeOf(bioCamp()); const [a, b] = bioWindow(bioCamp(), bioStage()); $('bioFrom').value = a; $('bioTo').value = b; }
+$('bioDfe').onchange = async () => { if (!S.field) return; const v = $('bioDfe').value, k = bioCamp() + '|' + S.field.id; if (v) S.dfe[k] = v; else delete S.dfe[k]; await DB.put('meta', { k: 'dfe', map: S.dfe }); setBioWindow(); renderBio(); };
+function setBioWindow() { const ds = dfeSrc(bioCamp()); $('bioDfe').value = ds.d; if ($('bioDfeSrc')) $('bioDfeSrc').textContent = ds.src === 'Farmstar' ? '(date Arvalis du conseil Farmstar)' : ds.src === 'saisie' ? '(saisie pour cette parcelle)' : '(par défaut : 20 avril)'; const [a, b] = bioWindow(bioCamp(), bioStage()); $('bioFrom').value = a; $('bioTo').value = b; }
 $('bioCamp').onchange = () => { ndoseState = null; setBioWindow(); renderBio(); showBio(); };
 $('bioStage').onchange = () => { setBioWindow(); setBioUnits(); renderBio(); showBio(); };
 // variété de la parcelle (blé fin montaison) : gardée avec la biomasse calculée
@@ -984,9 +997,12 @@ $('btnBio').onclick = async () => {
     let pick = clear.length ? clear[clear.length - 1] : res.filter(notVeiled).sort((p, q) => q.valid - p.valid)[0];
     if (bioStage() === 'FM') {
       // dernière image dégagée avant la DFE ; à défaut, la première après
+      // comme Farmstar : l'image dégagée la plus proche de DFE − 3 semaines (entre DFE − 32 j et DFE − 8 j)
       const dfe = dfeOf(bioCamp()), d = r => r.it.properties.datetime.slice(0, 10), ok = res.filter(r => r.valid >= 0.6 && notVeiled(r));
-      const okc = clear.length ? clear : ok, before = okc.filter(r => d(r) <= dfe);
-      pick = before.length ? before[before.length - 1] : okc[0] || pick;
+      const tgt = Date.parse(addDays(dfe, -FM_LEAD)), lo = addDays(dfe, -32), hi = addDays(dfe, -8), near = (p, q) => Math.abs(Date.parse(d(p)) - tgt) - Math.abs(Date.parse(d(q)) - tgt);
+      const inW = L => L.filter(r => d(r) >= lo && d(r) <= hi).sort(near)[0];
+      const before = ok.filter(r => d(r) <= dfe);
+      pick = inW(clear) || inW(ok) || before[before.length - 1] || ok[0] || pick;
     }
     if (!pick || pick.valid < 0.3) throw new Error('pas d\'image assez dégagée sur la parcelle pendant cette période');
     await computeBio(pick.it);
@@ -1197,7 +1213,7 @@ function renderBio() {
   const cl = S.bioCand && S.bioCand.key === `${camp}|${stage}` ? S.bioCand.list : null;
   $('bioCandList').innerHTML = cl ? cl.map(c => `<button class="btn small ${b && b.sceneId === c.it.id ? '' : 'ghost'}" data-item="${esc(c.it.id)}" ${c.valid < 0.2 ? 'disabled' : ''} title="${Math.round(c.valid * 100)} % de la parcelle visible">${esc(frDate(c.it.properties.datetime))} · ${Math.round(c.valid * 100)} %</button>`).join(' ') : '';
   const dfeGap = b && stage === 'FM' ? Math.round((Date.parse(b.date.slice(0, 10)) - Date.parse(dfeOf(camp))) / 864e5) : null;
-  $('bioInfo').innerHTML = b ? `<p class="hint">Image Sentinel-2 du <b>${frDate(b.date)}</b> · ${Math.round(b.valid * 100)} % de la parcelle visible${dfeGap === null ? '' : dfeGap <= 0 ? ` · ${-dfeGap} j avant la DFE` : ` · <b class="neg">${dfeGap} j après la DFE</b>`} · <button class="linkbtn" id="btnBioDel">Supprimer cette biomasse</button></p>${dfeGap > 0 ? '<p class="hint"><b class="neg">Image trop tardive</b> : à la DFE le couvert est fermé et le conseil n\'est plus fiable. Recalculez (l\'appli prend la dernière image avant la DFE) ou choisissez une date plus tôt dans « Choisir une autre image ».</p>' : ''}`
+  $('bioInfo').innerHTML = b ? `<p class="hint">Image Sentinel-2 du <b>${frDate(b.date)}</b> · ${Math.round(b.valid * 100)} % de la parcelle visible${dfeGap === null ? '' : dfeGap <= -8 ? ` · ${-dfeGap} j avant la DFE` : dfeGap <= 0 ? ` · <b class="neg">${-dfeGap} j avant la DFE</b>` : ` · <b class="neg">${dfeGap} j après la DFE</b>`} · <button class="linkbtn" id="btnBioDel">Supprimer cette biomasse</button></p>${dfeGap > -8 ? '<p class="hint"><b class="neg">Image trop tardive</b> : Farmstar fait son diagnostic environ 3 semaines avant la DFE. Supprimez cette biomasse et recalculez (l\'appli prend l\'image la plus proche de DFE − 3 semaines), ou choisissez une date plus tôt dans « Choisir une autre image ».</p>' : ''}`
     : `<div class="empty">Pas encore d'image ${STAGE[stage]} ${camp - 1}–${camp} sur cette parcelle.</div>`;
   // pesées et calage
   const pairs = bioPairs(camp, stage, idx, crop, unit), cal = bioCal(camp, stage, idx, crop, unit);
@@ -1273,7 +1289,7 @@ $('inRefs').onchange = async e => {
     const sep = (lines[0].match(/;/g) || []).length >= (lines[0].match(/,/g) || []).length ? ';' : ',';
     const head = lines[0].split(sep).map(h => normName(h));
     const col = re => head.findIndex(h => re.test(h));
-    const cN = col(/^(PARCELLE|NOM|CHAMP)/), cS = col(/^STADE/), cD = col(/^DATE/), cV = col(/^(BIOMASSE|VALEUR|KG|DOSE FIN|DOSE)/), cVar = col(/^VARIET/), cC = col(/^CULTURE/), cU = col(/^UNITE/), cK = col(/^(CODE|ID)/), cH = col(/^(SURFACE|HA)/);
+    const cN = col(/^(PARCELLE|NOM|CHAMP)/), cS = col(/^STADE/), cD = head.findIndex(h => /^DATE/.test(h) && !/DFE/.test(h)), cDfe = col(/DFE/), cV = col(/^(BIOMASSE|VALEUR|KG|DOSE FIN|DOSE)/), cVar = col(/^VARIET/), cC = col(/^CULTURE/), cU = col(/^UNITE/), cK = col(/^(CODE|ID)/), cH = col(/^(SURFACE|HA)/);
     if (cN < 0 || cS < 0 || cD < 0 || cV < 0) throw new Error('colonnes attendues : parcelle, stade, date, biomasse');
     let n = 0;
     for (const l of lines.slice(1)) {
@@ -1290,9 +1306,10 @@ $('inRefs').onchange = async e => {
       const prev0 = (S.refs || []).find(r => r.id === id && r.fieldId);
       S.refs = (S.refs || []).filter(r => r.id !== id);
       const prev = prev0 || (S.refs || []).find(r => r.code && r.code === code && r.fieldId);
-      S.refs.push({ id, name, code, ha: Number.isFinite(ha) ? ha : null, fieldId: prev ? prev.fieldId : guessField(name, ha), camp, stage: st, date: day, crop, unit, value: v, variety, src: f.name }); n++;
+      const dfe = cDfe >= 0 ? parseDay(c[cDfe]) : null;
+      S.refs.push({ id, name, code, ha: Number.isFinite(ha) ? ha : null, fieldId: prev ? prev.fieldId : guessField(name, ha), camp, stage: st, date: day, dfe: dfe || undefined, crop, unit, value: v, variety, src: f.name }); n++;
     }
-    await saveRefs(); renderBio();
+    await saveRefs(); setBioWindow(); renderBio();
     const nm = S.refs.filter(r => !r.fieldId).length;
     flash(`${n} référence(s) importée(s).${nm ? ` ${nm} à rattacher à une parcelle dans le tableau.` : ''} Lancez ensuite le calcul des images.`, 7000);
   } catch (err) { flash('Références : ' + err.message, 8000); }
@@ -2794,7 +2811,7 @@ $('btnCopyToken').onclick = async () => {
   try { await DB.open(); } catch (e) { flash('Stockage local indisponible dans ce navigateur.', 10000); return; }
   try { const m = await DB.get('meta', 'carnet'); if (m) { CARNET.data = m.data; CARNET.when = new Date(m.when); } } catch (e) {}
   await fixS2Offset();
-  await loadSamples(); await loadRefs(); await loadCals(); await refreshBioAll();
+  await loadSamples(); await loadRefs(); await loadCals(); await loadDfe(); await refreshBioAll();
   // calcule et garde tous les calages disponibles (pesées et références de toutes les campagnes)
   try {
     const seen = new Set();
