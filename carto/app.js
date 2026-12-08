@@ -40,7 +40,15 @@ const DB = {
   get: (s, k) => DB.req(s, 'readonly', st => st.get(k)),
   // chaque enregistrement synchronisé porte l'heure de sa dernière modification (_t) ; chaque suppression laisse une trace
   // (journal 'del-log') : entre le téléphone et le PC, la version la plus récente gagne
-  put: (s, v) => { if (syncable(s, v && v.k) && v && typeof v === 'object') v._t = Date.now(); ghDirty(s, v && v.k); return DB.req(s, 'readwrite', st => st.put(v)); },
+  put: async (s, v) => {
+    if (syncable(s, v && v.k) && v && typeof v === 'object') {
+      // contenu inchangé (parcelles et récoltes relues du Carnet à chaque ouverture) : ni nouvelle date, ni envoi
+      const old = await DB.get(s, v[GHB_KEY[s]]);
+      if (old && recSig(old) === recSig(v)) { v._t = old._t; return DB.req(s, 'readwrite', st => st.put(v)); }
+      v._t = Date.now();
+    }
+    ghDirty(s, v && v.k); return DB.req(s, 'readwrite', st => st.put(v));
+  },
   del: (s, k) => { if (syncable(s, k)) delLogAdd(s + '|' + k); ghDirty(s, k); return DB.req(s, 'readwrite', st => st.delete(k)); },
   all: s => DB.req(s, 'readonly', st => st.getAll()),
   byField: (s, id) => DB.req(s, 'readonly', st => st.index('fieldId').getAll(id)),
@@ -428,10 +436,11 @@ async function logListDel(k, list) {
 }
 let ghTimer = null, ghBusy = false;
 function ghBackupPath(c) { const i = c.path.lastIndexOf('/'); return (i >= 0 ? c.path.slice(0, i + 1) : '') + 'carto-plaine/sauvegarde.json.gz'; }
+function recSig(r) { try { return JSON.stringify(r, (k, v) => k === '_t' || k === 'updated' || k === 'created' ? undefined : taReplacer(k, v)); } catch (e) { return Math.random(); } }
 function ghDirty(store, key) {
-  if (!['yields', 'zones', 'rx', 'bio', 'meta'].includes(store)) return;
-  if (store === 'meta' && /^(gh-|fix-|refs-rematch)/.test(String(key || ''))) return;
-  try { localStorage.setItem('cp-gh-dirty', '1'); } catch (e) {}
+  if (!GHB_STORES.includes(store)) return;
+  if (store === 'meta' && noSyncMeta(key)) return;
+  try { localStorage.setItem(store === 'yields' ? 'cp-gh-dirty-y' : 'cp-gh-dirty', '1'); } catch (e) {}
   if (typeof carnetCfg === 'function' && carnetCfg()) { clearTimeout(ghTimer); ghTimer = setTimeout(() => ghSync(false), 30000); }
 }
 const taReplacer = (k, v) => ArrayBuffer.isView(v) ? { __ta: v.constructor.name, d: Array.from(v, x => Number.isFinite(x) ? x : null) } : v;
@@ -486,34 +495,68 @@ async function ghLocalAhead(obj) {
   const ldr = await DB.get('meta', 'del-log'), rd = obj.del || {};
   return Object.entries((ldr && ldr.map) || {}).some(([k, t]) => !(rd[k] >= t));
 }
+// deux fichiers : sauvegarde.json.gz (biomasses, références, calages, zones…, petit) et rendements.json.gz (cartes
+// de rendement, gros, rarement modifié). On ne télécharge un fichier que s'il a changé depuis la dernière fois.
+function ghParts(c) {
+  const dir = ghBackupPath(c).replace(/sauvegarde\.json\.gz$/, '');
+  return [
+    { id: 'main', path: dir + 'sauvegarde.json.gz', stores: GHB_STORES.filter(x => x !== 'yields'), del: true, flag: 'cp-gh-dirty' },
+    { id: 'y', path: dir + 'rendements.json.gz', stores: ['yields'], del: false, flag: 'cp-gh-dirty-y' }
+  ];
+}
+const lsGet = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+const lsSet = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch (e) {} };
+async function ghLocalAheadPart(obj, part) {
+  if (!obj) { for (const st of part.stores) if ((await DB.all(st)).some(r => syncable(st, r[GHB_KEY[st]]))) return true; return false; }
+  const idx = new Map(); for (const st of part.stores) for (const r of (obj.data && obj.data[st]) || []) idx.set(st + '|' + r[GHB_KEY[st]], r);
+  for (const st of part.stores) for (const r of await DB.all(st)) {
+    const key = r[GHB_KEY[st]]; if (!syncable(st, key)) continue;
+    const o = idx.get(st + '|' + key); if (!o) return true;
+    if (tOf(r) > tOf(o)) return true;
+    if (st === 'meta' && (key === 'refs' || key === 'samples' || key === 'cals') && JSON.stringify(r.list || r.map) !== JSON.stringify(o.list || o.map)) return true;
+  }
+  if (!part.del) return false;
+  const ldr = await DB.get('meta', 'del-log'), rd = obj.del || {};
+  return Object.entries((ldr && ldr.map) || {}).some(([k, t]) => !(rd[k] >= t));
+}
 async function ghSync(manual, replace) {
   const c = carnetCfg(); if (!c) { if (manual) flash('Connectez d\'abord le Carnet à GitHub sur cet appareil (onglet Carnet, bouton GitHub).', 8000); return 0; }
   if (ghBusy) { if (manual) flash('Synchronisation déjà en cours…'); return 0; }
   ghBusy = true; let n = 0;
   try {
     if (manual) status('Synchronisation avec GitHub…');
-    const url = `https://api.github.com/repos/${c.repo}/contents/${ghBackupPath(c)}`, H = { Authorization: 'Bearer ' + c.token, Accept: 'application/vnd.github+json' };
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const meta = await fetch(url + `?t=${Date.now()}`, { headers: H, cache: 'no-store' });
-      if (!meta.ok && meta.status !== 404) throw new Error('GitHub ' + meta.status);
-      const sha = meta.ok ? (await meta.json()).sha : undefined;
-      let obj = null;
-      if (sha) {
-        const r = await fetch(url + `?t=${Date.now()}`, { cache: 'no-store', headers: { Authorization: 'Bearer ' + c.token, Accept: 'application/vnd.github.raw' } });
-        if (!r.ok) throw new Error('GitHub ' + r.status);
-        obj = JSON.parse(await gunzipText(await r.arrayBuffer()), taReviver);
-        if (obj.app !== 'cartoplaine') throw new Error('fichier non reconnu');
-        n += await ghMerge(obj, replace && attempt === 0);
+    const H = { Authorization: 'Bearer ' + c.token, Accept: 'application/vnd.github+json' };
+    for (const part of ghParts(c)) {
+      const url = `https://api.github.com/repos/${c.repo}/contents/${part.path}`, shaKey = 'cp-gh-sha-' + part.id;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const meta = await fetch(url + `?t=${Date.now()}`, { headers: H, cache: 'no-store' });
+        if (!meta.ok && meta.status !== 404) throw new Error('GitHub ' + meta.status);
+        const sha = meta.ok ? (await meta.json()).sha : undefined;
+        const dirty = !!lsGet(part.flag), fresh = !!sha && (sha !== lsGet(shaKey) || !!replace);
+        // rien de nouveau ni ici ni là-bas : une seule petite requête
+        if (sha && !fresh && !dirty) break;
+        let obj = null;
+        if (fresh) {
+          if (manual) status(part.id === 'y' ? 'Réception des cartes de rendement…' : 'Réception des données de l\'autre appareil…');
+          const r = await fetch(url + `?t=${Date.now()}`, { cache: 'no-store', headers: { Authorization: 'Bearer ' + c.token, Accept: 'application/vnd.github.raw' } });
+          if (!r.ok) throw new Error('GitHub ' + r.status);
+          obj = JSON.parse(await gunzipText(await r.arrayBuffer()), taReviver);
+          if (obj.app !== 'cartoplaine') throw new Error('fichier non reconnu');
+          n += await ghMerge(obj, replace && attempt === 0);
+        }
+        const push = !sha ? await ghLocalAheadPart(null, part) : fresh ? await ghLocalAheadPart(obj, part) : dirty;
+        if (!push) { lsSet(shaKey, sha || null); lsSet(part.flag, null); break; }
+        if (manual) status(part.id === 'y' ? 'Envoi des cartes de rendement…' : 'Envoi des modifications…');
+        const out = {}; for (const st of part.stores) out[st] = (await DB.all(st)).filter(r => syncable(st, r[GHB_KEY[st]]));
+        const ldr = part.del ? await DB.get('meta', 'del-log') : null;
+        const body = await gzipBytes(JSON.stringify(Object.assign({ app: 'cartoplaine', v: 3, part: part.id, date: new Date().toISOString(), data: out }, part.del ? { del: (ldr && ldr.map) || {} } : {}), taReplacer));
+        const p = await fetch(url, { method: 'PUT', headers: H, body: JSON.stringify({ message: 'Carto Plaine : synchronisation', content: b64(body), sha }) });
+        if (p.status === 409 || p.status === 422) continue; // l'autre appareil vient d'envoyer : on refusionne
+        if (!p.ok) throw new Error(`GitHub ${p.status}${p.status === 403 || p.status === 404 ? ' (le jeton doit pouvoir écrire dans le dépôt de données)' : ''}`);
+        const pj = await p.json().catch(() => ({}));
+        lsSet(shaKey, pj && pj.content && pj.content.sha || null); lsSet(part.flag, null);
+        break;
       }
-      if (!(await ghLocalAhead(obj))) { try { localStorage.removeItem('cp-gh-dirty'); } catch (e) {} break; }
-      const out = {}; for (const st of GHB_STORES) out[st] = (await DB.all(st)).filter(r => syncable(st, r[GHB_KEY[st]]));
-      const ldr = await DB.get('meta', 'del-log');
-      const body = await gzipBytes(JSON.stringify({ app: 'cartoplaine', v: 2, date: new Date().toISOString(), data: out, del: (ldr && ldr.map) || {} }, taReplacer));
-      const p = await fetch(url, { method: 'PUT', headers: H, body: JSON.stringify({ message: 'Carto Plaine : synchronisation', content: b64(body), sha }) });
-      if (p.status === 409 || p.status === 422) continue; // l'autre appareil vient d'envoyer : on refusionne
-      if (!p.ok) throw new Error(`GitHub ${p.status}${p.status === 403 || p.status === 404 ? ' (le jeton doit pouvoir écrire dans le dépôt de données)' : ''}`);
-      try { localStorage.removeItem('cp-gh-dirty'); } catch (e) {}
-      break;
     }
     await DB.req('meta', 'readwrite', st => st.put({ k: 'gh-sync', when: new Date().toISOString() }));
     if (n) {
@@ -570,7 +613,7 @@ async function ghRestore(sha, mode) {
     if (cur && S.fields.some(f => f.id === cur)) await selectField(cur, true);
     refreshAll(); status('');
     flash(`${n} élément(s) récupéré(s) de la sauvegarde du ${new Date(obj.date).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })}. Envoi vers l'autre appareil…`, 7000);
-    try { localStorage.setItem('cp-gh-dirty', '1'); } catch (e) {}
+    lsSet('cp-gh-dirty', '1'); lsSet('cp-gh-dirty-y', '1');
     await ghSync(false);
   } catch (err) { status(''); flash('Récupération impossible : ' + err.message, 9000); }
 }
@@ -578,7 +621,7 @@ document.addEventListener('click', e => { const b = e.target.closest('[data-ghv]
 async function renderGhSync() {
   const el = $('ghSync'); if (!el) return;
   const c = carnetCfg(); let m = null; try { m = await DB.get('meta', 'gh-sync'); } catch (e) {}
-  let dirty = false; try { dirty = !!localStorage.getItem('cp-gh-dirty'); } catch (e) {}
+  const dirty = !!(lsGet('cp-gh-dirty') || lsGet('cp-gh-dirty-y'));
   el.innerHTML = !c ? 'Carnet non connecté à GitHub sur cet appareil : la sauvegarde automatique est désactivée.'
     : `Dépôt ${esc(c.repo)}, fichier ${esc(ghBackupPath(c))}. ${m ? `Dernière synchronisation : ${new Date(m.when).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })}.` : 'Pas encore synchronisé.'}${dirty ? ' Modifications en attente d\'envoi.' : ''}`;
 }
@@ -587,7 +630,7 @@ $('btnGhHist').onclick = () => ghVersions();
 let ghLast = 0;
 window.addEventListener('visibilitychange', () => {
   if (!carnetCfg()) return;
-  if (document.visibilityState === 'hidden') { let d = false; try { d = !!localStorage.getItem('cp-gh-dirty'); } catch (e) {} if (d) { clearTimeout(ghTimer); ghSync(false); } }
+  if (document.visibilityState === 'hidden') { if (lsGet('cp-gh-dirty') || lsGet('cp-gh-dirty-y')) { clearTimeout(ghTimer); ghSync(false); } }
   else if (Date.now() - ghLast > 60000) { ghLast = Date.now(); ghSync(false); }
 });
 // pendant l'utilisation, on regarde toutes les 3 minutes si l'autre appareil a envoyé du nouveau
@@ -2871,7 +2914,7 @@ window.CartoPlaine = { S, DB, selectField, showZones, map };
       const html = await (await fetch('index.html?t=' + Date.now(), { cache: 'no-store' })).text();
       const m = html.match(/app\.js\?v=([\w-]+)/);
       if (m && m[1] !== mine) {
-        let d = false; try { d = !!localStorage.getItem('cp-gh-dirty'); } catch (e) {}
+        const d = !!(lsGet('cp-gh-dirty') || lsGet('cp-gh-dirty-y'));
         if (d && carnetCfg()) await ghSync(false);
         flash('Nouvelle version de Carto Plaine : rechargement…', 3000);
         setTimeout(() => location.reload(), 1500);
