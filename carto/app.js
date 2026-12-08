@@ -526,6 +526,55 @@ async function ghSync(manual, replace) {
   } catch (err) { if (manual) flash('Synchronisation GitHub impossible : ' + err.message, 9000); else console.warn(err); }
   ghBusy = false; status(''); renderGhSync(); return n;
 }
+// versions précédentes du fichier commun (chaque envoi est un commit du dépôt de données)
+async function ghVersions() {
+  const c = carnetCfg(); if (!c) { flash('Connectez d\'abord le Carnet à GitHub sur cet appareil.', 7000); return; }
+  const el = $('ghHist'); el.innerHTML = '<p class="hint">Chargement des versions…</p>';
+  try {
+    const H = { Authorization: 'Bearer ' + c.token, Accept: 'application/vnd.github+json' };
+    const r = await fetch(`https://api.github.com/repos/${c.repo}/commits?path=${encodeURIComponent(ghBackupPath(c))}&per_page=40&t=${Date.now()}`, { headers: H, cache: 'no-store' });
+    if (!r.ok) throw new Error('GitHub ' + r.status);
+    const L = await r.json();
+    el.innerHTML = L.length ? `<div class="scroll"><table><tbody>${L.map(x => `<tr><td>${new Date(x.commit.committer.date).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })}</td><td><button class="btn small ghost" data-ghv="${esc(x.sha)}" data-mode="add">Ajouter ce qui manque</button> <button class="btn small ghost" data-ghv="${esc(x.sha)}" data-mode="restore">Revenir à cette version</button></td></tr>`).join('')}</tbody></table></div>`
+      : '<p class="hint">Aucune version sur GitHub.</p>';
+  } catch (err) { el.innerHTML = ''; flash('Versions GitHub illisibles : ' + err.message, 8000); }
+}
+async function ghRestore(sha, mode) {
+  const c = carnetCfg(); if (!c) return;
+  if (mode === 'restore' && !confirm('Revenir à cette version ? Les biomasses, références, pesées, calages, zones et modulations de cette sauvegarde remplacent ceux de cet appareil (ce qui a été créé depuis est gardé), puis l\'autre appareil les reçoit.')) return;
+  try {
+    status('Récupération de la version…');
+    const r = await fetch(`https://api.github.com/repos/${c.repo}/contents/${ghBackupPath(c)}?ref=${sha}`, { cache: 'no-store', headers: { Authorization: 'Bearer ' + c.token, Accept: 'application/vnd.github.raw' } });
+    if (!r.ok) throw new Error('GitHub ' + r.status);
+    const obj = JSON.parse(await gunzipText(await r.arrayBuffer()), taReviver);
+    if (obj.app !== 'cartoplaine') throw new Error('fichier non reconnu');
+    const now = Date.now(), ldr = await DB.get('meta', 'del-log'), del = (ldr && ldr.map) || {};
+    let n = 0;
+    for (const st of GHB_STORES) for (const rec of (obj.data && obj.data[st]) || []) {
+      const key = rec[GHB_KEY[st]]; if (!syncable(st, key)) continue;
+      const here = await DB.get(st, key);
+      if (st === 'meta' && (key === 'refs' || key === 'samples' || key === 'cals')) {
+        if (key === 'cals') { const hm = (here && here.map) || {}, m = mode === 'restore' ? Object.assign({}, hm, rec.map) : Object.assign({}, rec.map, hm); await DB.req('meta', 'readwrite', x => x.put({ k: 'cals', map: m, _t: now })); n++; continue; }
+        const m = new Map(); for (const x of (here && here.list) || []) m.set(x.id, x);
+        for (const x of rec.list || []) { if (mode === 'restore' || !m.has(x.id)) { m.set(x.id, x); n++; } delete del[key + '#' + x.id]; }
+        await DB.req('meta', 'readwrite', x => x.put(Object.assign({}, here || { k: key }, { list: [...m.values()], _t: now })));
+        continue;
+      }
+      if (here && mode !== 'restore') continue;
+      rec._t = now; delete del[st + '|' + key];
+      await DB.req(st, 'readwrite', x => x.put(rec)); n++;
+    }
+    await DB.req('meta', 'readwrite', x => x.put({ k: 'del-log', map: del }));
+    const cur = S.field && S.field.id;
+    await loadSamples(); await loadRefs(); await loadCals(); await refreshBioAll(); await loadFields();
+    if (cur && S.fields.some(f => f.id === cur)) await selectField(cur, true);
+    refreshAll(); status('');
+    flash(`${n} élément(s) récupéré(s) de la sauvegarde du ${new Date(obj.date).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })}. Envoi vers l'autre appareil…`, 7000);
+    try { localStorage.setItem('cp-gh-dirty', '1'); } catch (e) {}
+    await ghSync(false);
+  } catch (err) { status(''); flash('Récupération impossible : ' + err.message, 9000); }
+}
+document.addEventListener('click', e => { const b = e.target.closest('[data-ghv]'); if (b) ghRestore(b.dataset.ghv, b.dataset.mode); });
 async function renderGhSync() {
   const el = $('ghSync'); if (!el) return;
   const c = carnetCfg(); let m = null; try { m = await DB.get('meta', 'gh-sync'); } catch (e) {}
@@ -534,6 +583,7 @@ async function renderGhSync() {
     : `Dépôt ${esc(c.repo)}, fichier ${esc(ghBackupPath(c))}. ${m ? `Dernière synchronisation : ${new Date(m.when).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })}.` : 'Pas encore synchronisé.'}${dirty ? ' Modifications en attente d\'envoi.' : ''}`;
 }
 $('btnGhPush').onclick = () => ghSync(true);
+$('btnGhHist').onclick = () => ghVersions();
 let ghLast = 0;
 window.addEventListener('visibilitychange', () => {
   if (!carnetCfg()) return;
