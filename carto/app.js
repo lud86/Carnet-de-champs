@@ -893,9 +893,13 @@ function setBioStages() {
 }
 function setBioUnits(pref) {
   setBioStages();
-  const c = BCROP[bioCrop()], units = bioStage() === 'FM' ? ['dose'] : (c.units || ['n']), cur = pref || $('bioUnit').value;
+  // unité par défaut de la culture : celle choisie à la main pour cette culture, sinon celle qui a un calage, sinon la première (matière verte pour le colza)
+  const crop = bioCrop(), c = BCROP[crop], units = bioStage() === 'FM' ? ['dose'] : (c.units || ['n']);
+  let pick = null; try { pick = JSON.parse(localStorage.getItem('cp-unit') || '{}')[crop]; } catch (e) {}
+  const calU = units.find(u => { try { return bioCal(bioCamp(), bioStage(), bioStage() === 'FM' ? 'lai' : $('bioIdx').value || defaultIndex(bioStage()), crop, u); } catch (e) { return false; } });
+  const cur = [pref, pick, calU, units[0]].find(u => u && units.includes(u));
   $('bioUnit').innerHTML = units.map(u => `<option value="${u}">${BUNIT[u].label}</option>`).join('');
-  $('bioUnit').value = units.includes(cur) ? cur : units[0];
+  $('bioUnit').value = cur;
 }
 $('bioCrop').onchange = async () => {
   try { localStorage.setItem('cp-biocrop', bioCrop()); } catch (e) {}
@@ -903,7 +907,7 @@ $('bioCrop').onchange = async () => {
   const b = curBio(); if (b) { b.crop = bioCrop(); await DB.put('bio', b); await refreshBioAll(); }
   renderBio(); showBio(); renderZones();
 };
-$('bioUnit').onchange = () => { renderBio(); showBio(); };
+$('bioUnit').onchange = () => { try { const m = JSON.parse(localStorage.getItem('cp-unit') || '{}'); m[bioCrop()] = $('bioUnit').value; localStorage.setItem('cp-unit', JSON.stringify(m)); } catch (e) {} renderBio(); showBio(); };
 $('bioTalles').onchange = async () => {
   if (!S.field) return;
   try { await DB.put('meta', { k: `talles|${S.field.id}|${bioCamp()}|${bioStage()}`, v: $('bioTalles').value }); } catch (e) {}
