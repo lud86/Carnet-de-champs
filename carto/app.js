@@ -1131,6 +1131,7 @@ function fmDose(b, cal) {
 async function refreshBioAll() { S.bioAll = await DB.all('bio'); }
 function showBio() {
   if (!S.field || !document.querySelector('#tab-biomasse.on')) return;
+  bioAutoUnit();
   const b = curBio(); if (!b) { hideGrid(); return; }
   const idx = idxOf(b), cal = bioCal(b.camp, b.stage, idx, bCrop(b), bioUnit()) || manualFm(b);
   if (cal) {
@@ -1156,7 +1157,18 @@ function renderSampleLayer() {
   const camp = bioCamp(), stage = bioStage();
   map.getSource('samples').setData({ type: 'FeatureCollection', features: S.samples.filter(s => s.camp === camp && s.stage === stage).map(s => ({ type: 'Feature', properties: { id: s.id }, geometry: { type: 'Point', coordinates: [s.lon, s.lat] } })) });
 }
+// dans l'onglet Biomasse, on affiche toujours la valeur qui a un calage (matière verte, sèche ou azote),
+// même si Réglages est resté sur une autre unité
+function bioAutoUnit() {
+  if (!S.field || !document.querySelector('#tab-biomasse.on')) return;
+  const b = curBio(), crop = bioCrop(), c = BCROP[crop], cur = bioUnit(); if (!b || !c) return;
+  const units = [...$('bioUnit').options].map(o => o.value), idx = idxOf(b);
+  if (bioCal(b.camp, b.stage, idx, crop, cur)) return;
+  const u = units.find(x => x !== cur && bioCal(b.camp, b.stage, idx, crop, x));
+  if (u) $('bioUnit').value = u;
+}
 function renderBio() {
+  bioAutoUnit();
   const has = !!S.field;
   $('bioNoField').hidden = has; $('bioBody').hidden = !has;
   $('rgNoField').hidden = has; $('rgBody').hidden = !has;
@@ -1195,7 +1207,9 @@ function renderBio() {
     ? `${cal.stored ? `<p class="hint">Calage récupéré d'un autre appareil (coefficients seulement : les images des parcelles de référence ne sont pas sur celui-ci).</p>` : ''}${cal.from ? `<p class="hint"><b>Calage de la campagne ${cal.from - 1}–${cal.from} réutilisé</b> (pas encore de pesée ni de référence cette année). Ajoutez quelques pesées cette campagne pour le vérifier.</p>` : ''}<div class="kpi"><div><b>${cal.n}</b><span>pesées et références</span></div><div><b>${fmt(cal.r2, 2)}</b><span>R²</span></div><div><b>± ${fmt(cal.rmse, U.d ? 2 : 0)}</b><span>erreur moyenne (${esc(U.short)})</span></div></div>${unit === 'dose'
       ? `<p class="hint">Dose (kg N/ha) = ${fmt(cal.a, 1)} ${cal.b < 0 ? '−' : '+'} ${fmt(Math.abs(cal.b), 1)} × ${esc(IDX[idx].label)}, plus l'écart de la variété${Number.isFinite(cal.r2line) ? ` (R² sans les variétés : ${fmt(cal.r2line, 2)})` : ''}.</p>${cal.vOff && Object.keys(cal.vOff).length ? `<div class="scroll"><table><thead><tr><th>Variété</th><th>Écart (kg N/ha)</th></tr></thead><tbody>${Object.entries(cal.vOff).sort((p, q) => p[1] - q[1]).map(([v, o]) => `<tr><td>${esc(v)}</td><td>${o >= 0 ? '+' : ''}${fmt(o, 0)}</td></tr>`).join('')}</tbody></table></div>` : ''}${cal.r2 < 0.5 ? '<p class="hint"><b class="neg">Relation faible : essayez un autre indice, ou ajoutez des références.</b></p>' : ''}`
       : `<p class="hint">${unit === 'n' ? 'Azote absorbé' : 'Biomasse'} (${esc(U.short)}) = ${fmt(cal.a, 3)} + ${fmt(cal.b, 3)} × ${esc(IDX[idx].label)}.${cal.r2 < 0.5 ? ' <b class="neg">Relation faible : ajoutez des pesées dans des zones contrastées ou essayez un autre indice.</b>' : ''}</p>`}`
-    : `<p class="hint">Il faut au moins 3 pesées ou références sur des parcelles qui ont une image pour ce stade (${pairs.length} pour l'instant). En attendant, la carte montre l'indice brut : il donne déjà les zones relatives.</p>`;
+    : (() => { const ou = [...$('bioUnit').options].map(o => o.value).find(x => x !== unit && bioCal(camp, stage, idx, crop, x));
+        return ou ? `<p class="hint"><b>Un calage existe en ${esc(BUNIT[ou].label.toLowerCase())}</b> : choisissez cette valeur mesurée ci-dessus pour le voir. Ici, aucun calage en ${esc(BUNIT[unit].label.toLowerCase())}.</p>`
+          : `<p class="hint">Il faut au moins 3 pesées ou références sur des parcelles qui ont une image pour ce stade (${pairs.length} pour l'instant). En attendant, la carte montre l'indice brut : il donne déjà les zones relatives.</p>`; })();
   const calB = cal || (unit === 'dose' ? manualFm(b) : null);
   if (b && calB && unit === 'dose') {
     const cal = calB, g0 = bioGrid(b, cal), d = C.describe(g0), r10 = v => Math.round(v / 10) * 10;
