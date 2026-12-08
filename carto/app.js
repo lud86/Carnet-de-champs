@@ -38,8 +38,10 @@ const DB = {
     });
   },
   get: (s, k) => DB.req(s, 'readonly', st => st.get(k)),
-  put: (s, v) => { ghDirty(s, v && v.k); return DB.req(s, 'readwrite', st => st.put(v)); },
-  del: (s, k) => { ghDirty(s, k); return DB.req(s, 'readwrite', st => st.delete(k)); },
+  // chaque enregistrement synchronisé porte l'heure de sa dernière modification (_t) ; chaque suppression laisse une trace
+  // (journal 'del-log') : entre le téléphone et le PC, la version la plus récente gagne
+  put: (s, v) => { if (syncable(s, v && v.k) && v && typeof v === 'object') v._t = Date.now(); ghDirty(s, v && v.k); return DB.req(s, 'readwrite', st => st.put(v)); },
+  del: (s, k) => { if (syncable(s, k)) delLogAdd(s + '|' + k); ghDirty(s, k); return DB.req(s, 'readwrite', st => st.delete(k)); },
   all: s => DB.req(s, 'readonly', st => st.getAll()),
   byField: (s, id) => DB.req(s, 'readonly', st => st.index('fieldId').getAll(id)),
   clear: s => DB.req(s, 'readwrite', st => st.clear())
@@ -412,69 +414,117 @@ $('btnBackup').onclick = async () => {
 // biomasses, références, pesées, zones, modulations, rendements et parcelles, compressés dans un seul fichier ;
 // envoi automatique 2 minutes après la dernière modification (les images satellite, recalculables, n'y sont pas)
 const GHB_STORES = ['fields', 'yields', 'zones', 'rx', 'bio', 'meta'];
+const GHB_KEY = { fields: 'id', yields: 'id', zones: 'fieldId', rx: 'fieldId', bio: 'key', meta: 'k' };
+function noSyncMeta(k) { return /^(gh-|fix-|refs-rematch|del-log)/.test(String(k || '')); }
+function syncable(store, key) { return GHB_STORES.includes(store) && !(store === 'meta' && noSyncMeta(key)); }
+function delLogAdd(key) {
+  const t = Date.now();
+  return DB.req('meta', 'readwrite', st => { const g = st.get('del-log'); g.onsuccess = () => { const m = (g.result && g.result.map) || {}; m[key] = t; st.put({ k: 'del-log', map: m }); }; return g; }).catch(() => {});
+}
+// éléments supprimés d'une liste partagée (références, pesées)
+async function logListDel(k, list) {
+  const prev = await DB.get('meta', k), ids = new Set((list || []).map(x => x.id));
+  for (const x of (prev && prev.list) || []) if (!ids.has(x.id)) await delLogAdd(k + '#' + x.id);
+}
 let ghTimer = null, ghBusy = false;
 function ghBackupPath(c) { const i = c.path.lastIndexOf('/'); return (i >= 0 ? c.path.slice(0, i + 1) : '') + 'carto-plaine/sauvegarde.json.gz'; }
 function ghDirty(store, key) {
   if (!['yields', 'zones', 'rx', 'bio', 'meta'].includes(store)) return;
   if (store === 'meta' && /^(gh-|fix-|refs-rematch)/.test(String(key || ''))) return;
   try { localStorage.setItem('cp-gh-dirty', '1'); } catch (e) {}
-  if (typeof carnetCfg === 'function' && carnetCfg()) { clearTimeout(ghTimer); ghTimer = setTimeout(() => ghPush(false), 120000); }
+  if (typeof carnetCfg === 'function' && carnetCfg()) { clearTimeout(ghTimer); ghTimer = setTimeout(() => ghSync(false), 30000); }
 }
 const taReplacer = (k, v) => ArrayBuffer.isView(v) ? { __ta: v.constructor.name, d: Array.from(v, x => Number.isFinite(x) ? x : null) } : v;
 const taReviver = (k, v) => v && v.__ta && TA[v.__ta] ? TA[v.__ta].from(v.d, x => x === null ? NaN : x) : v;
 async function gzipBytes(str) { return new Uint8Array(await new Response(new Blob([str]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer()); }
 async function gunzipText(buf) { return await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).text(); }
 function b64(u8) { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); }
-async function ghPush(manual) {
-  const c = carnetCfg(); if (!c) { if (manual) flash('Connectez d\'abord le Carnet à GitHub sur cet appareil.', 7000); return; }
-  if (ghBusy) return; ghBusy = true;
-  try {
-    if (manual) status('Envoi de la sauvegarde sur GitHub…');
-    const out = {}; for (const st of GHB_STORES) out[st] = (await DB.all(st)).filter(r => !(st === 'meta' && /^gh-/.test(r.k)));
-    const body = await gzipBytes(JSON.stringify({ app: 'cartoplaine', v: 1, date: new Date().toISOString(), data: out }, taReplacer));
-    const url = `https://api.github.com/repos/${c.repo}/contents/${ghBackupPath(c)}`, H = { Authorization: 'Bearer ' + c.token, Accept: 'application/vnd.github+json' };
-    const cur = await fetch(url + `?t=${Date.now()}`, { headers: H, cache: 'no-store' });
-    const sha = cur.ok ? (await cur.json()).sha : undefined;
-    const r = await fetch(url, { method: 'PUT', headers: H, body: JSON.stringify({ message: 'Carto Plaine : sauvegarde', content: b64(body), sha }) });
-    if (!r.ok) throw new Error(`GitHub ${r.status}${r.status === 403 || r.status === 404 ? ' (le jeton doit pouvoir écrire dans le dépôt de données)' : ''}`);
-    try { localStorage.removeItem('cp-gh-dirty'); } catch (e) {}
-    await DB.req('meta', 'readwrite', st => st.put({ k: 'gh-sync', when: new Date().toISOString(), bytes: body.length }));
-    if (manual) flash(`Sauvegarde envoyée sur GitHub (${fmt(body.length / 1e6, 1)} Mo).`);
-  } catch (err) { if (manual) flash('Envoi GitHub impossible : ' + err.message, 9000); else console.warn(err); }
-  ghBusy = false; status(''); renderGhSync();
-}
-// récupération : ajoute ce qui manque sur cet appareil (rien de local n'est écrasé, sauf si « replace »)
-async function ghPull(manual, replace) {
-  const c = carnetCfg(); if (!c) { if (manual) flash('Connectez d\'abord le Carnet à GitHub sur cet appareil.', 7000); return 0; }
-  try {
-    if (manual) status('Récupération de la sauvegarde GitHub…');
-    const r = await fetch(`https://api.github.com/repos/${c.repo}/contents/${ghBackupPath(c)}?t=${Date.now()}`, { cache: 'no-store', headers: { Authorization: 'Bearer ' + c.token, Accept: 'application/vnd.github.raw' } });
-    if (r.status === 404) { if (manual) flash('Pas encore de sauvegarde sur GitHub.'); status(''); return 0; }
-    if (!r.ok) throw new Error('GitHub ' + r.status);
-    const obj = JSON.parse(await gunzipText(await r.arrayBuffer()), taReviver);
-    if (obj.app !== 'cartoplaine') throw new Error('fichier non reconnu');
-    let n = 0;
-    for (const st of Object.keys(obj.data)) {
-      if (!GHB_STORES.includes(st)) continue;
-      const kp = { fields: 'id', yields: 'id', zones: 'fieldId', rx: 'fieldId', bio: 'key', meta: 'k' }[st];
-      for (const rec of obj.data[st]) {
-        const here = await DB.get(st, rec[kp]);
-        // listes partagées : fusion plutôt que « garder l'un ou l'autre »
-        if (here && !replace && st === 'meta' && rec.k === 'cals') { const m = Object.assign({}, rec.map, here.map); if (Object.keys(m).length > Object.keys(here.map || {}).length) { await DB.req('meta', 'readwrite', x => x.put({ k: 'cals', map: m })); n++; } continue; }
-        if (here && !replace && st === 'meta' && (rec.k === 'refs' || rec.k === 'samples') && Array.isArray(rec.list)) {
-          const ids = new Set((here.list || []).map(x => x.id)), add = rec.list.filter(x => !ids.has(x.id));
-          if (add.length) { await DB.req('meta', 'readwrite', x => x.put(Object.assign({}, here, { list: (here.list || []).concat(add) }))); n += add.length; }
-          continue;
-        }
-        if (here && !replace) continue;
-        await DB.req(st, 'readwrite', x => x.put(rec)); n++;
+// synchronisation : on récupère le fichier commun, on fusionne (le plus récent gagne, suppressions comprises),
+// puis on renvoie l'ensemble si cet appareil a du nouveau. Le PC et le téléphone voient donc les mêmes données.
+const tOf = r => (r && r._t) || 0;
+async function ghMerge(obj, replace) {
+  let n = 0; const rdel = obj.del || {}, ldr = await DB.get('meta', 'del-log'), del = Object.assign({}, (ldr && ldr.map) || {});
+  for (const [k, t] of Object.entries(rdel)) if (!(del[k] >= t)) del[k] = t;
+  const put = (st, rec) => DB.req(st, 'readwrite', x => x.put(rec));
+  for (const st of GHB_STORES) for (const rec of (obj.data && obj.data[st]) || []) {
+    const key = rec[GHB_KEY[st]]; if (!syncable(st, key)) continue;
+    const here = await DB.get(st, key);
+    if (st === 'meta' && here && (key === 'refs' || key === 'samples' || key === 'cals')) {
+      const newer = tOf(rec) > tOf(here);
+      if (key === 'cals') {
+        const m = newer ? Object.assign({}, here.map, rec.map) : Object.assign({}, rec.map, here.map);
+        if (JSON.stringify(m) !== JSON.stringify(here.map || {})) { await put('meta', { k: 'cals', map: m, _t: Math.max(tOf(here), tOf(rec)) }); n++; }
+      } else {
+        const m = new Map(); for (const x of (newer ? here.list : rec.list) || []) m.set(x.id, x); for (const x of (newer ? rec.list : here.list) || []) m.set(x.id, x);
+        const list = [...m.values()].filter(x => !del[key + '#' + x.id]);
+        if (JSON.stringify(list) !== JSON.stringify(here.list || [])) { await put('meta', Object.assign({}, here, { list, _t: Math.max(tOf(here), tOf(rec)) })); n++; }
       }
+      continue;
     }
-    await DB.req('meta', 'readwrite', st => st.put({ k: 'gh-sync', when: new Date().toISOString(), pulled: obj.date }));
-    if (n) { await loadSamples(); await loadRefs(); await loadCals(); await refreshBioAll(); S.field = null; await loadFields(); refreshAll(); }
-    if (manual) flash(n ? `${n} élément(s) récupéré(s) depuis GitHub (sauvegarde du ${frDate(obj.date)}).` : 'Rien de nouveau sur GitHub.');
-    status(''); renderGhSync(); return n;
-  } catch (err) { status(''); if (manual) flash('Récupération GitHub impossible : ' + err.message, 9000); else console.warn(err); return 0; }
+    if (!replace && (del[st + '|' + key] || 0) > tOf(rec)) continue;
+    if (!here || replace || tOf(rec) > tOf(here)) { await put(st, rec); n++; }
+  }
+  // suppressions faites sur l'autre appareil
+  for (const [k, t] of Object.entries(rdel)) {
+    const i = k.indexOf('|'); if (i < 0) continue; const st = k.slice(0, i), key = k.slice(i + 1);
+    if (!GHB_STORES.includes(st)) continue;
+    const here = await DB.get(st, key); if (here && tOf(here) < t) { await DB.req(st, 'readwrite', x => x.delete(key)); n++; }
+  }
+  await DB.req('meta', 'readwrite', x => x.put({ k: 'del-log', map: del }));
+  return n;
+}
+// l'appareil a-t-il quelque chose que le fichier commun n'a pas ?
+async function ghLocalAhead(obj) {
+  if (!obj) return true;
+  const idx = new Map(); for (const st of GHB_STORES) for (const r of (obj.data && obj.data[st]) || []) idx.set(st + '|' + r[GHB_KEY[st]], r);
+  for (const st of GHB_STORES) for (const r of await DB.all(st)) {
+    const key = r[GHB_KEY[st]]; if (!syncable(st, key)) continue;
+    const o = idx.get(st + '|' + key); if (!o) return true;
+    if (tOf(r) > tOf(o)) return true;
+    if (st === 'meta' && (key === 'refs' || key === 'samples' || key === 'cals') && JSON.stringify(r.list || r.map) !== JSON.stringify(o.list || o.map)) return true;
+  }
+  const ldr = await DB.get('meta', 'del-log'), rd = obj.del || {};
+  return Object.entries((ldr && ldr.map) || {}).some(([k, t]) => !(rd[k] >= t));
+}
+async function ghSync(manual, replace) {
+  const c = carnetCfg(); if (!c) { if (manual) flash('Connectez d\'abord le Carnet à GitHub sur cet appareil (onglet Carnet, bouton GitHub).', 8000); return 0; }
+  if (ghBusy) { if (manual) flash('Synchronisation déjà en cours…'); return 0; }
+  ghBusy = true; let n = 0;
+  try {
+    if (manual) status('Synchronisation avec GitHub…');
+    const url = `https://api.github.com/repos/${c.repo}/contents/${ghBackupPath(c)}`, H = { Authorization: 'Bearer ' + c.token, Accept: 'application/vnd.github+json' };
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const meta = await fetch(url + `?t=${Date.now()}`, { headers: H, cache: 'no-store' });
+      if (!meta.ok && meta.status !== 404) throw new Error('GitHub ' + meta.status);
+      const sha = meta.ok ? (await meta.json()).sha : undefined;
+      let obj = null;
+      if (sha) {
+        const r = await fetch(url + `?t=${Date.now()}`, { cache: 'no-store', headers: { Authorization: 'Bearer ' + c.token, Accept: 'application/vnd.github.raw' } });
+        if (!r.ok) throw new Error('GitHub ' + r.status);
+        obj = JSON.parse(await gunzipText(await r.arrayBuffer()), taReviver);
+        if (obj.app !== 'cartoplaine') throw new Error('fichier non reconnu');
+        n += await ghMerge(obj, replace && attempt === 0);
+      }
+      if (!(await ghLocalAhead(obj))) { try { localStorage.removeItem('cp-gh-dirty'); } catch (e) {} break; }
+      const out = {}; for (const st of GHB_STORES) out[st] = (await DB.all(st)).filter(r => syncable(st, r[GHB_KEY[st]]));
+      const ldr = await DB.get('meta', 'del-log');
+      const body = await gzipBytes(JSON.stringify({ app: 'cartoplaine', v: 2, date: new Date().toISOString(), data: out, del: (ldr && ldr.map) || {} }, taReplacer));
+      const p = await fetch(url, { method: 'PUT', headers: H, body: JSON.stringify({ message: 'Carto Plaine : synchronisation', content: b64(body), sha }) });
+      if (p.status === 409 || p.status === 422) continue; // l'autre appareil vient d'envoyer : on refusionne
+      if (!p.ok) throw new Error(`GitHub ${p.status}${p.status === 403 || p.status === 404 ? ' (le jeton doit pouvoir écrire dans le dépôt de données)' : ''}`);
+      try { localStorage.removeItem('cp-gh-dirty'); } catch (e) {}
+      break;
+    }
+    await DB.req('meta', 'readwrite', st => st.put({ k: 'gh-sync', when: new Date().toISOString() }));
+    if (n) {
+      const cur = S.field && S.field.id;
+      await loadSamples(); await loadRefs(); await loadCals(); await refreshBioAll(); await loadFields();
+      if (cur && S.fields.some(f => f.id === cur)) await selectField(cur, true); else { S.field = null; await loadFields(); }
+      refreshAll();
+    }
+    if (manual) flash(n ? `Synchronisé : ${n} élément(s) reçu(s) de l'autre appareil.` : 'Synchronisé : rien de nouveau sur l\'autre appareil.');
+  } catch (err) { if (manual) flash('Synchronisation GitHub impossible : ' + err.message, 9000); else console.warn(err); }
+  ghBusy = false; status(''); renderGhSync(); return n;
 }
 async function renderGhSync() {
   const el = $('ghSync'); if (!el) return;
@@ -483,9 +533,15 @@ async function renderGhSync() {
   el.innerHTML = !c ? 'Carnet non connecté à GitHub sur cet appareil : la sauvegarde automatique est désactivée.'
     : `Dépôt ${esc(c.repo)}, fichier ${esc(ghBackupPath(c))}. ${m ? `Dernière synchronisation : ${new Date(m.when).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })}.` : 'Pas encore synchronisé.'}${dirty ? ' Modifications en attente d\'envoi.' : ''}`;
 }
-$('btnGhPush').onclick = () => ghPush(true);
-$('btnGhPull').onclick = () => ghPull(true, false);
-window.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') { let d = false; try { d = !!localStorage.getItem('cp-gh-dirty'); } catch (e) {} if (d && carnetCfg()) { clearTimeout(ghTimer); ghPush(false); } } });
+$('btnGhPush').onclick = () => ghSync(true);
+let ghLast = 0;
+window.addEventListener('visibilitychange', () => {
+  if (!carnetCfg()) return;
+  if (document.visibilityState === 'hidden') { let d = false; try { d = !!localStorage.getItem('cp-gh-dirty'); } catch (e) {} if (d) { clearTimeout(ghTimer); ghSync(false); } }
+  else if (Date.now() - ghLast > 60000) { ghLast = Date.now(); ghSync(false); }
+});
+// pendant l'utilisation, on regarde toutes les 3 minutes si l'autre appareil a envoyé du nouveau
+setInterval(() => { if (document.visibilityState === 'visible' && carnetCfg()) { ghLast = Date.now(); ghSync(false); } }, 180000);
 
 $('inRestore').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
@@ -808,9 +864,9 @@ $('bioVar').onchange = async () => {
 };
 $('bioIdx').onchange = async () => { const b = curBio(); if (b) { b.index = $('bioIdx').value; await DB.put('bio', b); } renderBio(); showBio(); };
 async function loadRefs() { try { const m = await DB.get('meta', 'refs'); S.refs = m ? m.list : []; } catch (e) { S.refs = []; } }
-async function saveRefs() { await DB.put('meta', { k: 'refs', list: S.refs }); }
+async function saveRefs() { await logListDel('refs', S.refs); await DB.put('meta', { k: 'refs', list: S.refs }); }
 async function loadSamples() { try { const m = await DB.get('meta', 'samples'); S.samples = m ? m.list : []; } catch (e) { S.samples = []; } }
-async function saveSamples() { await DB.put('meta', { k: 'samples', list: S.samples }); }
+async function saveSamples() { await logListDel('samples', S.samples); await DB.put('meta', { k: 'samples', list: S.samples }); }
 const curBio = () => S.field && (S.bio || []).find(b => b.camp === bioCamp() && b.stage === bioStage());
 
 // Lit les 10 bandes d'une image Sentinel-2 et calcule LAI, NDRE et NDVI sur la grille de la parcelle
@@ -2687,10 +2743,7 @@ $('btnCopyToken').onclick = async () => {
   await rematchRefs();
   refreshAll(); renderCarnet();
   if (carnetCfg()) {
-    let first = true; try { first = !(await DB.get('meta', 'gh-sync')); } catch (e) {}
-    if (first) await ghPull(false, false);
-    let d = false; try { d = !!localStorage.getItem('cp-gh-dirty'); } catch (e) {}
-    if (d) ghPush(false);
+    ghLast = Date.now(); await ghSync(false);
   }
   renderGhSync();
   if (carnetCfg()) await syncCarnet(true);
