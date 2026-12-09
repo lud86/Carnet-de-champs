@@ -853,9 +853,9 @@ $('btnMean').onclick = async () => {
 
 
 // ---------- Biomasse et azote absorbé (entrée et sortie d'hiver) ----------
-const STAGE = { EH: "entrée d'hiver", SH: "sortie d'hiver", FM: 'fin montaison' };
+const STAGE = { EH: "entrée d'hiver", SH: "sortie d'hiver", FM: 'fin montaison', CV: 'couvert' };
 // stades proposés selon la culture ; « fin montaison » = conseil d'azote du dernier apport des blés (vers dernière feuille étalée − 10 jours)
-const stagesFor = crop => BCROP[crop] && BCROP[crop].fm ? ['EH', 'SH', 'FM'] : ['EH', 'SH'];
+const stagesFor = crop => BCROP[crop] && BCROP[crop].cover ? ['CV'] : BCROP[crop] && BCROP[crop].fm ? ['EH', 'SH', 'FM'] : ['EH', 'SH'];
 // fin montaison : le LAI suit le mieux les cartes Farmstar 2025 (à la parcelle comme à l'intérieur des parcelles)
 const defaultIndex = stage => 'lai';
 const idxOf = b => b.stage === 'FM' ? 'lai' : (b[b.index || 'lai'] ? (b.index || 'lai') : 'lai');
@@ -875,6 +875,7 @@ const BCROP = {
   triticale: { label: 'Triticale', curve: 'ble', units: ['ms', 'n'], cereal: true },
   seigle: { label: 'Seigle', curve: 'ble', units: ['ms', 'n'], cereal: true },
   avoine: { label: "Avoine d'hiver", curve: 'ble', units: ['ms', 'n'], cereal: true },
+  couvert: { label: 'Couvert (interculture)', units: ['ms'], cover: true },
   mais: { label: 'Maïs', spring: true }, tournesol: { label: 'Tournesol', spring: true }, printemps: { label: 'Autre culture de printemps', spring: true }
 };
 const BUNIT = {
@@ -919,7 +920,8 @@ function dfeSrc(camp, fid) {
 }
 function dfeOf(camp, fid) { return dfeSrc(camp, fid).d; }
 const addDays = (d, n) => new Date(Date.parse(d + 'T12:00:00Z') + n * 864e5).toISOString().slice(0, 10);
-function bioWindow(camp, stage) { return stage === 'EH' ? [`${camp - 1}-11-10`, `${camp - 1}-12-20`] : stage === 'FM' ? [addDays(dfeOf(camp), -35), addDays(dfeOf(camp), 3)] : [`${camp}-01-15`, `${camp}-03-05`]; }
+// couvert : n'importe quand pendant l'interculture (mi-juillet → mi-avril), image dégagée la plus récente
+function bioWindow(camp, stage) { if (stage === 'CV') { const t = new Date().toISOString().slice(0, 10), e = `${camp}-04-15`; return [`${camp - 1}-07-15`, t < e ? t : e]; } return stage === 'EH' ? [`${camp - 1}-11-10`, `${camp - 1}-12-20`] : stage === 'FM' ? [addDays(dfeOf(camp), -35), addDays(dfeOf(camp), 3)] : [`${camp}-01-15`, `${camp}-03-05`]; }
 function initBio() {
   $('bioCrop').innerHTML = Object.entries(BCROP).map(([k, c]) => `<option value="${k}">${c.label}</option>`).join('');
   try { const c = localStorage.getItem('cp-biocrop'); if (BCROP[c]) $('bioCrop').value = c; } catch (e) {}
@@ -1203,6 +1205,27 @@ function innGrids(b) {
   }
   return { W, QN, INN, D, need, tgt, Wf, rest, done };
 }
+// ---------- Couvert : biomasse sans stade ni calage obligatoire ----------
+// matière sèche = 1 t MS/ha par point de LAI (ou calage par pesées si elles existent) ; azote = chlorophylle du couvert
+const COVER_M = 1.0;
+function coverGrids(b, cal) {
+  const n = b.lai.length, MS = new Float32Array(n).fill(NaN), QN = new Float32Array(n).fill(NaN);
+  const g = cal ? bioGrid(b, cal) : null;
+  for (let k = 0; k < n; k++) {
+    if (!Number.isFinite(b.lai[k])) continue;
+    MS[k] = g ? Math.max(0, g[k] * 10) : COVER_M * b.lai[k];
+    if (b.ccc && Number.isFinite(b.ccc[k])) QN[k] = S.innPar.k * b.ccc[k];
+  }
+  return { MS, QN };
+}
+function renderCover(b, cal) {
+  if (!b) { $('bioRes').innerHTML = ''; return; }
+  const cg = coverGrids(b, cal), dm = C.describe(cg.MS), dq = C.describe(cg.QN);
+  $('bioRes').innerHTML = `<div class="kpi"><div><b>${fmt(dm.mean, 1)}</b><span>t MS/ha en moyenne</span></div><div><b>${fmt(dm.p5, 1)}–${fmt(dm.p95, 1)}</b><span>t MS/ha selon les zones</span></div>${dq.n ? `<div><b>${fmt(dq.mean, 0)}</b><span>kg N/ha absorbés</span></div>` : ''}</div>
+    <label for="cvView">Carte affichée</label><select id="cvView"><option value="ms">Biomasse (t MS/ha)</option>${dq.n ? '<option value="n">Azote absorbé (kg N/ha)</option>' : ''}</select>
+    <p class="hint">${cal ? `Biomasse calée sur vos pesées (R² ${fmt(cal.r2, 2)}).` : 'Estimation sans pesée : 1 t de matière sèche par hectare pour un point de LAI. Quelques pesées (onglet Réglages, culture Couvert) la rendent plus juste.'}${dq.n ? ` Azote estimé par la chlorophylle du couvert${dm.mean > 0 ? `, soit environ ${fmt(dq.mean / (10 * dm.mean), 1)} % d'azote dans la matière sèche` : ''}.` : ' Recalculez la biomasse pour avoir aussi l\'azote absorbé.'}</p>`;
+  $('cvView').value = S.cvView === 'n' && dq.n ? 'n' : 'ms'; $('cvView').onchange = e => { S.cvView = e.target.value; showBio(); };
+}
 const innClass = v => !Number.isFinite(v) ? '–' : v < 0.6 ? 'très faible' : v < 0.75 ? 'faible' : v < 0.9 ? 'moyenne' : v < 1.1 ? 'normale' : 'élevée';
 // pluie entre le dernier apport et l'image (Open-Meteo, archive ERA5), mise en cache
 S.rain = {};
@@ -1241,6 +1264,13 @@ function showBio() {
   if (!S.field || !document.querySelector('#tab-biomasse.on')) return;
   bioAutoUnit();
   const b = curBio(); if (!b) { hideGrid(); return; }
+  if (b.stage === 'CV') {
+    const cg = coverGrids(b, bioCal(b.camp, 'CV', idxOf(b), 'couvert', 'ms')), nView = S.cvView === 'n' && b.ccc, G = nView ? cg.QN : cg.MS, d = C.describe(G);
+    const lo = nView ? d.p5 : 0, hi = nView ? d.p95 : Math.max(1, Math.ceil(d.p95)), fn = x => C.relColor((x - lo) / (hi - lo || 1));
+    S.shown = { kind: 'bio' };
+    showGrid(G, fn, { title: `${nView ? 'Azote absorbé' : 'Biomasse'} couvert ${frDate(b.date)} (${nView ? 'kg N/ha' : 't MS/ha'})`, fn, min: lo, max: hi, d: nView ? 0 : 1 });
+    return;
+  }
   if (b.stage === 'FM' && fmMeth() === 'inn' && b.ccc) {
     const ig = innGrids(b), v = S.fmView || 'dose';
     S.shown = { kind: 'bio' };
@@ -1333,6 +1363,7 @@ function renderBio() {
   for (const k of ['Crop', 'Camp', 'Stage']) { const a = $('bio' + k), r = $('rg' + k); if (r.innerHTML !== a.innerHTML) r.innerHTML = a.innerHTML; r.value = a.value; }
   $('rgSpring').hidden = !BC.spring; $('bioMain').hidden = !!BC.spring;
   const FM = stage === 'FM';
+  $('bioStage').parentElement.hidden = !!BC.cover;
   $('bioVarBox').hidden = !FM;
   if (FM) {
     $('bioVar').value = (b && b.variety) || ($('bioVar').dataset.field === S.field.id ? $('bioVar').value : '');
@@ -1368,6 +1399,7 @@ function renderBio() {
   const calB = cal || (unit === 'dose' ? manualFm(b) : null);
   if (FM) renderFsInfo();
   if (FM && fmMeth() === 'inn') renderInn(b);
+  else if (BC.cover) renderCover(b, cal);
   else if (b && calB && unit === 'dose') {
     const cal = calB, g0 = bioGrid(b, cal), d = C.describe(g0), r10 = v => Math.round(v / 10) * 10;
     const voff = cal.vOff && b.variety ? cal.vOff[b.variety] : undefined;
@@ -1384,7 +1416,7 @@ function renderBio() {
   } else $('bioRes').innerHTML = '';
   // une ligne de calage dans l'onglet Biomasse, le détail est dans Réglages
   const src = cal ? [cal.from ? `campagne ${cal.from - 1}–${cal.from}` : null, (S.refs || []).some(r => r.camp === (cal.from || camp) && r.stage === stage) ? 'références' : null, S.samples.some(x => x.camp === (cal.from || camp) && x.stage === stage) ? 'pesées' : null].filter(Boolean).join(', ') : '';
-  $('bioCalLine').innerHTML = BC.spring ? '' : stage === 'FM' && fmMeth() === 'inn' ? 'Dose calculée par l\'INN satellite (biomasse et chlorophylle, courbe de Justes), sans calage. Le calage sur les références Farmstar reste disponible dans « Méthode de calcul ».' : cal
+  $('bioCalLine').innerHTML = BC.spring ? '' : BC.cover && !cal ? 'Couvert : biomasse estimée sans pesée, à n\'importe quelle date (l\'appli prend l\'image dégagée la plus récente ; « Choisir une autre image » pour une autre date). <button class="linkbtn" data-open="reglages">Ajouter des pesées</button>' : stage === 'FM' && fmMeth() === 'inn' ? 'Dose calculée par l\'INN satellite (biomasse et chlorophylle, courbe de Justes), sans calage. Le calage sur les références Farmstar reste disponible dans « Méthode de calcul ».' : cal
     ? `Calage : ${cal.n} points${src ? ` (${esc(src)})` : ''}, R² ${fmt(cal.r2, 2)}, ± ${fmt(cal.rmse, U.d ? 2 : 0)} ${esc(U.short)}. <button class="linkbtn" data-open="reglages">Réglages</button>`
     : stage === 'FM' ? (b && Number.isFinite(b.doseMoy) ? `Pas de calage fin montaison : la carte module autour de la dose saisie. <button class="linkbtn" data-open="reglages">Caler avec les références</button>`
       : `<b>Pas de calage fin montaison</b> : saisissez ci-dessus la dose moyenne de la parcelle (celle de votre bilan) pour obtenir la carte de dose, ou calculez les références Farmstar des années passées. <button class="linkbtn" data-open="reglages">Réglages</button>`)
@@ -2066,6 +2098,7 @@ function layersOfField() {
       }
     }
     L.push({ id: 'l:' + b.key, label: `LAI ${STAGE[b.stage]} ${b.camp}`, grid: b.lai, kind: 'lai', d: 2 });
+    if (b.stage === 'CV') { const cg = memo(() => coverGrids(b, bioCal(b.camp, 'CV', idxOf(b), 'couvert', 'ms'))), dt = frDate(b.date); L.push(lazyL({ id: 'cv:' + b.key, label: `Biomasse couvert ${dt} (t MS/ha)`, kind: 'bio', d: 1 }, () => cg().MS)); if (b.ccc) L.push(lazyL({ id: 'cn:' + b.key, label: `Azote absorbé couvert ${dt} (kg N/ha)`, kind: 'bio', d: 0 }, () => cg().QN)); }
     if (b.stage === 'FM' && b.ccc) {
       const ig = memo(() => innGrids(b));
       L.push(lazyL({ id: 'i:' + b.key, label: `INN fin montaison ${b.camp}`, kind: 'bio', d: 2 }, () => ig().INN)); L.push(lazyL({ id: 'q:' + b.key, label: `Azote absorbé fin montaison ${b.camp} (kg N/ha)`, kind: 'bio', d: 0 }, () => ig().QN)); L.push(lazyL({ id: 'id:' + b.key, label: `Dose INN fin montaison ${b.camp} (kg N/ha)`, kind: 'bio', d: 0, inv: true }, () => ig().D));
