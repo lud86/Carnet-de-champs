@@ -2469,8 +2469,8 @@ function cmpMap(el) {
     m.addLayer({ id: 'zone-line', type: 'line', source: 'zone', filter: ['!=', ['geometry-type'], 'Point'], paint: { 'line-color': '#1d4ed8', 'line-width': 2.5, 'line-dasharray': [2, 1] } });
     m.addLayer({ id: 'zone-pt', type: 'circle', source: 'zone', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-radius': 4, 'circle-color': '#fff', 'circle-stroke-color': '#1d4ed8', 'circle-stroke-width': 2 } });
     m.addSource('iso', { type: 'geojson', data: EMPTY });
-    m.addLayer({ id: 'iso-fill', type: 'fill', source: 'iso', filter: ['==', ['get', 'k'], 'p'], paint: { 'fill-color': ['get', 'c'], 'fill-opacity': 0.35 } });
-    m.addLayer({ id: 'iso-pline', type: 'line', source: 'iso', filter: ['==', ['get', 'k'], 'p'], paint: { 'line-color': ['get', 'c'], 'line-width': 1.5 } });
+    m.addLayer({ id: 'iso-fill', type: 'fill', source: 'iso', filter: ['==', ['get', 'k'], 'p'], paint: { 'fill-color': ['get', 'c'], 'fill-opacity': 0.22 } });
+    m.addLayer({ id: 'iso-pline', type: 'line', source: 'iso', filter: ['==', ['get', 'k'], 'p'], paint: { 'line-color': ['get', 'c'], 'line-width': 2.5 } });
     m.addLayer({ id: 'iso-buf', type: 'line', source: 'iso', filter: ['==', ['get', 'k'], 'b'], paint: { 'line-color': '#dc2626', 'line-width': 2.5, 'line-dasharray': [3, 2] } });
     if (CMP.iso) m.getSource('iso').setData(CMP.iso);
     m.addSource('pt', { type: 'geojson', data: EMPTY });
@@ -2556,6 +2556,16 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('cmp').
 const RPG_GROUP = { 1: 'Blé tendre', 2: 'Maïs', 3: 'Orge', 4: 'Autres céréales', 5: 'Colza', 6: 'Tournesol', 7: 'Autres oléagineux', 8: 'Protéagineux', 9: 'Plantes à fibres', 11: 'Gel', 14: 'Riz', 15: 'Légumineuses à grains', 16: 'Fourrage', 17: 'Estives, landes', 18: 'Prairie permanente', 19: 'Prairie temporaire', 20: 'Vergers', 21: 'Vignes', 22: 'Fruits à coque', 23: 'Oliviers', 24: 'Autres cultures industrielles', 25: 'Légumes, fleurs', 28: 'Divers' };
 const RPG_CODE = { MIS: 'Maïs', MIE: 'Maïs ensilage', MID: 'Maïs doux', BTH: 'Blé tendre hiver', BTP: 'Blé tendre printemps', BDH: 'Blé dur hiver', ORH: 'Orge hiver', ORP: 'Orge printemps', CZH: 'Colza hiver', TRN: 'Tournesol', TTH: 'Triticale', SOJ: 'Soja', LUD: 'Lupin doux', PPH: 'Prairie permanente', PTR: 'Prairie temporaire', JNO: 'Jachère', SRS: 'Sorgho', AVH: 'Avoine hiver', FVL: 'Féverole', PHI: 'Pois hiver', PPR: 'Pois printemps' };
 CMP.iso = null;
+// cultures suivies pour l'isolement : couleur du contour sur la carte
+const ISO_CROPS = { mais: { label: 'Maïs', color: '#dc2626' }, tournesol: { label: 'Tournesol', color: '#eab308' }, lupin: { label: 'Lupin', color: '#a855f7' }, pois: { label: 'Pois', color: '#16a34a' } };
+function isoCrop(code, grp) {
+  code = String(code || '').toUpperCase();
+  if (grp === '2' || /^MI[SED]$/.test(code)) return 'mais';
+  if (code === 'TRN' || code === 'TRS') return 'tournesol';
+  if (/^(LD[HP]|LUD|LUP|LUH)$/.test(code)) return 'lupin';
+  if (/^(PHI|PPR|PPO|POI)$/.test(code)) return 'pois';
+  return '';
+}
 function isoLines(T, f) { const out = []; T.flattenEach(T.polygonToLine(f), l => { if (l.geometry.type === 'LineString') out.push(l); else for (const c of l.geometry.coordinates) out.push(T.lineString(c)); }); return out; }
 function isoDist(T, a, b, La, Lb) {
   if (T.booleanIntersects(a, b)) return 0;
@@ -2588,21 +2598,21 @@ async function cmpIsolation() {
       if (own) seenOwn.add(own.id);
       const dist = isoDist(T, base, ft, Lb, isoLines(T, ft));
       if (onZone && dist === 0 && own && own.id === S.field.id) continue;
-      rows.push({ geo: ft, name: own ? own.name : 'Voisin · îlot ' + (p.num_ilot || '?'), own: !!own, cult, grp, ha: p.surf_parc, dist });
+      rows.push({ geo: ft, name: own ? own.name : 'Voisin · îlot ' + (p.num_ilot || '?'), own: !!own, cult, grp, crop: isoCrop(p.code_cultu, grp), ha: p.surf_parc, dist });
     }
     for (const o of ownF) {
       if (o.f.id === S.field.id || seenOwn.has(o.f.id) || !T.booleanIntersects(o.poly, buf)) continue;
-      rows.push({ geo: o.poly, name: o.f.name, own: true, cult: 'culture non connue', grp: '', ha: o.f.areaHa, dist: isoDist(T, base, o.poly, Lb, isoLines(T, o.poly)) });
+      rows.push({ geo: o.poly, name: o.f.name, own: true, cult: 'culture non connue', grp: '', crop: '', ha: o.f.areaHa, dist: isoDist(T, base, o.poly, Lb, isoLines(T, o.poly)) });
     }
-    const R = rows.filter(r => !filt || r.grp === filt).sort((a, b) => a.dist - b.dist);
-    const col = r => r.grp === '2' ? '#dc2626' : r.own ? '#e0a526' : '#60a5fa';
+    const R = rows.filter(r => !filt || r.crop === filt).sort((a, b) => a.dist - b.dist);
+    const col = r => r.crop ? ISO_CROPS[r.crop].color : r.own ? '#f97316' : '#93c5fd';
     CMP.iso = { type: 'FeatureCollection', features: [Object.assign(T.clone(buf), { properties: { k: 'b' } })].concat(R.map(r => ({ type: 'Feature', geometry: r.geo.geometry, properties: { k: 'p', c: col(r) } }))) };
     CMP.maps.forEach(m => { m.resize(); m.getSource('iso') && m.getSource('iso').setData(CMP.iso); });
     if (CMP.maps[0]) CMP.maps[0].fitBounds([[bb[0], bb[1]], [bb[2], bb[3]]], { padding: 16, duration: 0 });
-    const mz = R.filter(r => r.grp === '2');
-    $('cmpIso').innerHTML = `<p style="margin:4px 0"><b>${R.length} parcelle(s) à moins de ${fmt(d, 0)} m</b> ${onZone ? 'de la zone' : 'de ' + esc(S.field.name)}${filt ? '' : mz.length ? ` · <b class="neg">${mz.length} en maïs, la plus proche à ${fmt(mz[0].dist, 0)} m</b>` : ' · aucun maïs déclaré'}.</p>${rpgErr ? `<p class="hint">${rpgErr}</p>` : ''}
-      ${R.length ? `<div class="scroll"><table><tr><th>Parcelle</th><th>Culture déclarée</th><th>ha</th><th>Distance</th></tr>${R.map(r => `<tr${r.grp === '2' ? ' style="color:#dc2626;font-weight:600"' : ''}><td>${esc(r.name)}${r.own ? ' <small>(vous)</small>' : ''}</td><td>${esc(r.cult)}</td><td>${Number.isFinite(+r.ha) ? fmt(+r.ha, 1) : ''}</td><td>${r.dist < 1 ? 'contiguë' : fmt(r.dist, 0) + ' m'}</td></tr>`).join('')}</table></div>` : ''}
-      <p class="hint">Rouge : maïs · orange : vos parcelles · bleu : voisins. Distance mesurée bord à bord.</p>`;
+    const sum = Object.keys(ISO_CROPS).map(k => { const L = R.filter(r => r.crop === k); return L.length ? `<b style="color:${ISO_CROPS[k].color}">${ISO_CROPS[k].label} : ${L.length}, le plus proche à ${L[0].dist < 1 ? '0' : fmt(L[0].dist, 0)} m</b>` : ''; }).filter(Boolean);
+    $('cmpIso').innerHTML = `<p style="margin:4px 0"><b>${R.length} parcelle(s) à moins de ${fmt(d, 0)} m</b> ${onZone ? 'de la zone' : 'de ' + esc(S.field.name)}.</p><p style="margin:4px 0">${sum.length ? sum.join(' · ') : 'Aucun maïs, tournesol, lupin ni pois déclaré dans ce périmètre.'}</p>${rpgErr ? `<p class="hint">${rpgErr}</p>` : ''}
+      ${R.length ? `<div class="scroll"><table><tr><th>Parcelle</th><th>Culture déclarée</th><th>ha</th><th>Distance</th></tr>${R.map(r => `<tr${r.crop ? ` style="color:${ISO_CROPS[r.crop].color};font-weight:600"` : ''}><td>${esc(r.name)}${r.own ? ' <small>(vous)</small>' : ''}</td><td>${esc(r.cult)}</td><td>${Number.isFinite(+r.ha) ? fmt(+r.ha, 1) : ''}</td><td>${r.dist < 1 ? 'contiguë' : fmt(r.dist, 0) + ' m'}</td></tr>`).join('')}</table></div>` : ''}
+      <p class="hint">Contours : ${Object.values(ISO_CROPS).map(c => `<b style="color:${c.color}">${c.label}</b>`).join(' · ')} · <b style="color:#f97316">vos autres parcelles</b> · <b style="color:#60a5fa">autres cultures des voisins</b>. Distance mesurée bord à bord.</p>`;
   } catch (err) { $('cmpIso').innerHTML = ''; flash('Périmètre impossible : ' + err.message, 7000); }
 }
 $('cmpIsoBtn').onclick = () => { $('cmpIsoBox').hidden = !$('cmpIsoBox').hidden; if (!$('cmpIsoBox').hidden) cmpIsolation(); };
