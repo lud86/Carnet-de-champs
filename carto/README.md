@@ -83,3 +83,7 @@ Biomasse W = m × LAI (1,2 t MS/ha par point de LAI par défaut) ; azote absorb�
 ## Carte Farmstar, bandes et zones d'essai
 
 Biomasse, blé fin montaison : import de la carte Farmstar (shapefile .zip ou GeoJSON en WGS84, colonne de dose détectée), ramenée sur la grille de la parcelle, visible dans Comparer. Modulation : « Tracer une bande » (début puis fin, largeur en m) crée une bande d'essai avec sa dose (saisie, ou moyenne de la carte Farmstar sous la bande), ajoutée comme zone de la modulation et gardée quand on refait la modulation. Comparer : « Enregistrer la zone » garde une zone dessinée ; « Zones enregistrées » rouvre une bande ou une zone sur n'importe quelle carte, par exemple le rendement de la récolte suivante. Bandes et zones sont synchronisées entre appareils (meta 'trials').
+
+## Périmètre d'isolement
+
+Écran Comparer, bouton « Périmètre » : tampon de la distance choisie autour de la zone dessinée ou enregistrée (sinon du contour de la parcelle), calculé avec Turf (lib/turf.min.js, chargé à la demande). Parcelles du Carnet et parcelles voisines du RPG (WFS IGN `RPG.LATEST:parcelles_graphiques`, dernière déclaration publiée) qui touchent le tampon, avec culture déclarée et distance bord à bord ; filtre « Maïs seulement ». Comparer s'ouvre aussi sans carte calculée (photo aérienne seule).

@@ -107,12 +107,21 @@ th{font-weight:600;color:var(--mute)}
   <button class="btn small" id="btnCmp" title="Comparer deux cartes côte à côte">Comparer</button>
 </header>
 <div id="cmp" hidden>
-  <div class="cmp-head"><b id="cmpTitle">Comparer deux cartes</b><span class="row" style="margin:0;gap:6px;flex-wrap:wrap;justify-content:flex-end"><button class="btn small ghost" id="cmpDraw">Dessiner une zone</button><button class="btn small" id="cmpDrawOk" hidden>Terminer la zone</button><button class="btn small ghost" id="cmpDrawClear" hidden>Effacer</button><button class="btn small ghost" id="cmpSave" hidden>Enregistrer la zone</button><select id="cmpTrials" aria-label="Zones enregistrées" style="width:auto;min-height:34px;font-size:14px" hidden></select><button class="btn small ghost" id="cmpClose">Fermer</button></span></div>
+  <div class="cmp-head"><b id="cmpTitle">Comparer deux cartes</b><span class="row" style="margin:0;gap:6px;flex-wrap:wrap;justify-content:flex-end"><button class="btn small ghost" id="cmpDraw">Dessiner une zone</button><button class="btn small" id="cmpDrawOk" hidden>Terminer la zone</button><button class="btn small ghost" id="cmpDrawClear" hidden>Effacer</button><button class="btn small ghost" id="cmpSave" hidden>Enregistrer la zone</button><select id="cmpTrials" aria-label="Zones enregistrées" style="width:auto;min-height:34px;font-size:14px" hidden></select><button class="btn small ghost" id="cmpIsoBtn">Périmètre</button><button class="btn small ghost" id="cmpClose">Fermer</button></span></div>
   <div class="cmp-panes">
     <div class="cmp-pane"><select id="cmpSelA" aria-label="Carte de gauche"></select><div class="cmp-map" id="cmpMapA"></div><div class="cmp-leg" id="cmpLegA"></div></div>
     <div class="cmp-pane"><select id="cmpSelB" aria-label="Carte de droite"></select><div class="cmp-map" id="cmpMapB"></div><div class="cmp-leg" id="cmpLegB"></div></div>
   </div>
   <div class="cmp-zone" id="cmpZone" hidden></div>
+  <div class="cmp-zone" id="cmpIsoBox" style="max-height:45vh;overflow:auto" hidden>
+    <div class="row" style="margin:0;align-items:flex-end;gap:8px">
+      <div style="flex:0 0 auto"><label for="cmpIsoD" style="margin-top:0">Distance d'isolement (m)</label><input type="number" id="cmpIsoD" value="300" min="10" max="5000" step="10" style="width:110px"></div>
+      <div style="flex:0 0 auto"><label for="cmpIsoF" style="margin-top:0">Parcelles voisines</label><select id="cmpIsoF"><option value="">Toutes les cultures</option><option value="2">Maïs seulement</option></select></div>
+      <button class="btn small" id="cmpIsoGo" style="flex:0 0 auto">Vérifier</button><button class="btn small ghost" id="cmpIsoOff" style="flex:0 0 auto">Retirer</button>
+    </div>
+    <p class="hint" style="margin:4px 0">Le périmètre part de la zone dessinée ou enregistrée, sinon du contour de la parcelle. Les cultures des voisins viennent du registre parcellaire (RPG) publié par l'IGN : c'est la dernière déclaration PAC diffusée, en général celle de l'an dernier.</p>
+    <div id="cmpIso"></div>
+  </div>
   <div class="cmp-read" id="cmpRead">Passez le pointeur sur une carte (sur téléphone : touchez-la).</div>
 </div>
 <div class="wrap">
@@ -334,7 +343,7 @@ th{font-weight:600;color:var(--mute)}
           </div>
           <div class="scroll" id="sampleList"></div>
         </div>
-        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-08-9</p>
+        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-09-1</p>
       </div>
     </section>
 
@@ -496,7 +505,7 @@ th{font-weight:600;color:var(--mute)}
 <script src="lib/proj4.js"></script>
 <script src="lib/shp.min.js"></script>
 <script src="lib/jszip.min.js"></script>
-<script src="core.js?v=2026-12-08-9"></script>
-<script src="app.js?v=2026-12-08-9"></script>
+<script src="core.js?v=2026-12-09-1"></script>
+<script src="app.js?v=2026-12-09-1"></script>
 </body>
 </html>

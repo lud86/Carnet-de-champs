@@ -2465,6 +2465,11 @@ function cmpMap(el) {
     m.addLayer({ id: 'zone-fill', type: 'fill', source: 'zone', filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'fill-color': '#2b6cb0', 'fill-opacity': 0.18 } });
     m.addLayer({ id: 'zone-line', type: 'line', source: 'zone', filter: ['!=', ['geometry-type'], 'Point'], paint: { 'line-color': '#1d4ed8', 'line-width': 2.5, 'line-dasharray': [2, 1] } });
     m.addLayer({ id: 'zone-pt', type: 'circle', source: 'zone', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-radius': 4, 'circle-color': '#fff', 'circle-stroke-color': '#1d4ed8', 'circle-stroke-width': 2 } });
+    m.addSource('iso', { type: 'geojson', data: EMPTY });
+    m.addLayer({ id: 'iso-fill', type: 'fill', source: 'iso', filter: ['==', ['get', 'k'], 'p'], paint: { 'fill-color': ['get', 'c'], 'fill-opacity': 0.35 } });
+    m.addLayer({ id: 'iso-pline', type: 'line', source: 'iso', filter: ['==', ['get', 'k'], 'p'], paint: { 'line-color': ['get', 'c'], 'line-width': 1.5 } });
+    m.addLayer({ id: 'iso-buf', type: 'line', source: 'iso', filter: ['==', ['get', 'k'], 'b'], paint: { 'line-color': '#dc2626', 'line-width': 2.5, 'line-dasharray': [3, 2] } });
+    if (CMP.iso) m.getSource('iso').setData(CMP.iso);
     m.addSource('pt', { type: 'geojson', data: EMPTY });
     m.addLayer({ id: 'pt', type: 'circle', source: 'pt', paint: { 'circle-radius': 7, 'circle-color': 'rgba(0,0,0,0)', 'circle-stroke-color': '#111', 'circle-stroke-width': 2.5 } });
     cmpRender(CMP.maps.indexOf(m));
@@ -2478,11 +2483,11 @@ function cmpMap(el) {
 $('btnCmp').onclick = () => {
   if (!S.field) return flash("Choisissez d'abord une parcelle.");
   CMP.layers = cmpLayers(); CMP.last = null;
-  if (CMP.layers.length < 1) return flash('Pas encore de carte pour cette parcelle : calculez une image, une biomasse ou importez un rendement.', 7000);
-  const opts = CMP.layers.map(l => `<option value="${esc(l.id)}">${esc(l.label)}</option>`).join('');
+  // sans carte calculée, on ouvre quand même (photo aérienne) : utile pour dessiner une zone ou vérifier un isolement
+  const opts = CMP.layers.length ? CMP.layers.map(l => `<option value="${esc(l.id)}">${esc(l.label)}</option>`).join('') : '<option value="">Photo aérienne seule</option>';
   $('cmpSelA').innerHTML = opts; $('cmpSelB').innerHTML = opts;
-  const prefA = CMP.layers.find(l => l.kind === 'bio') || CMP.layers[0], prefB = CMP.layers.find(l => l.kind === 'yield') || CMP.layers.find(l => l !== prefA) || prefA;
-  $('cmpSelA').value = prefA.id; $('cmpSelB').value = prefB.id;
+  if (CMP.layers.length) { const prefA = CMP.layers.find(l => l.kind === 'bio') || CMP.layers[0], prefB = CMP.layers.find(l => l.kind === 'yield') || CMP.layers.find(l => l !== prefA) || prefA;
+    $('cmpSelA').value = prefA.id; $('cmpSelB').value = prefB.id; }
   $('cmpTitle').textContent = `Comparer · ${S.field.name}`; renderCmpTrials();
   $('cmp').hidden = false;
   CMP.maps.forEach(m => m.remove()); CMP.maps = [];
@@ -2535,10 +2540,70 @@ $('cmpDrawOk').onclick = cmpZoneEnd;
 $('cmpDrawClear').onclick = () => { $('cmpSave').hidden = true; if ($('cmpTrials').value) $('cmpTrials').value = ''; CMP.drawing = false; CMP.zone = []; $('cmpDraw').classList.remove('on'); $('cmpDrawOk').hidden = true; $('cmpDrawClear').hidden = true; $('cmpZone').hidden = true; CMP.maps.forEach(m => m.doubleClickZoom.enable()); cmpZoneShow(); };
 $('cmpSelA').onchange = () => { cmpRender(0); if (CMP.last) cmpProbe(CMP.last); if (!CMP.drawing && CMP.zone.length >= 3) cmpZoneStats(); };
 $('cmpSelB').onchange = () => { cmpRender(1); if (CMP.last) cmpProbe(CMP.last); if (!CMP.drawing && CMP.zone.length >= 3) cmpZoneStats(); };
-$('cmpClose').onclick = () => { $('cmpDrawClear').click(); $('cmp').hidden = true; CMP.maps.forEach(m => m.remove()); CMP.maps = []; };
+$('cmpClose').onclick = () => { $('cmpIsoOff').click(); $('cmpDrawClear').click(); $('cmp').hidden = true; CMP.maps.forEach(m => m.remove()); CMP.maps = []; };
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('cmp').hidden) $('cmpClose').click(); });
 
 
+
+// ---------- Périmètre d'isolement (Comparer) ----------
+// tampon de d mètres autour de la zone (ou de la parcelle) ; parcelles du Carnet et parcelles voisines du RPG (IGN)
+// qui le touchent, avec leur culture et leur distance au plus près
+const RPG_GROUP = { 1: 'Blé tendre', 2: 'Maïs', 3: 'Orge', 4: 'Autres céréales', 5: 'Colza', 6: 'Tournesol', 7: 'Autres oléagineux', 8: 'Protéagineux', 9: 'Plantes à fibres', 11: 'Gel', 14: 'Riz', 15: 'Légumineuses à grains', 16: 'Fourrage', 17: 'Estives, landes', 18: 'Prairie permanente', 19: 'Prairie temporaire', 20: 'Vergers', 21: 'Vignes', 22: 'Fruits à coque', 23: 'Oliviers', 24: 'Autres cultures industrielles', 25: 'Légumes, fleurs', 28: 'Divers' };
+const RPG_CODE = { MIS: 'Maïs', MIE: 'Maïs ensilage', MID: 'Maïs doux', BTH: 'Blé tendre hiver', BTP: 'Blé tendre printemps', BDH: 'Blé dur hiver', ORH: 'Orge hiver', ORP: 'Orge printemps', CZH: 'Colza hiver', TRN: 'Tournesol', TTH: 'Triticale', SOJ: 'Soja', LUD: 'Lupin doux', PPH: 'Prairie permanente', PTR: 'Prairie temporaire', JNO: 'Jachère', SRS: 'Sorgho', AVH: 'Avoine hiver', FVL: 'Féverole', PHI: 'Pois hiver', PPR: 'Pois printemps' };
+CMP.iso = null;
+function isoLines(T, f) { const out = []; T.flattenEach(T.polygonToLine(f), l => { if (l.geometry.type === 'LineString') out.push(l); else for (const c of l.geometry.coordinates) out.push(T.lineString(c)); }); return out; }
+function isoDist(T, a, b, La, Lb) {
+  if (T.booleanIntersects(a, b)) return 0;
+  let m = Infinity;
+  const step = (pts, lines) => { for (const p of pts) for (const l of lines) { const d = T.pointToLineDistance(p, l, { units: 'meters' }); if (d < m) m = d; } };
+  step(T.coordAll(b).map(c => T.point(c)), La); step(T.coordAll(a).map(c => T.point(c)), Lb);
+  return m;
+}
+async function cmpIsolation() {
+  const d = +$('cmpIsoD').value; if (!(d > 0)) return flash('Indiquez une distance en mètres.');
+  try {
+    $('cmpIso').innerHTML = '<p class="hint">Calcul du périmètre…</p>';
+    if (!window.turf) await loadScript('lib/turf.min.js');
+    const T = window.turf, onZone = CMP.zone.length >= 3 && !CMP.drawing;
+    const base = onZone ? T.polygon([C.closeRing(CMP.zone.slice())]) : T.polygon(S.field.rings);
+    const buf = T.buffer(base, d, { units: 'meters', steps: 16 }), bb = T.bbox(buf), Lb = isoLines(T, base);
+    let rpg = [], rpgErr = '';
+    try {
+      const url = `https://data.geopf.fr/wfs/ows?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&TYPENAMES=RPG.LATEST:parcelles_graphiques&outputFormat=application/json&COUNT=2000&BBOX=${bb[1]},${bb[0]},${bb[3]},${bb[2]},urn:ogc:def:crs:EPSG::4326`;
+      const r = await fetch(url); if (!r.ok) throw new Error('IGN ' + r.status);
+      rpg = ((await r.json()).features || []).filter(f => f.geometry);
+    } catch (e) { rpgErr = 'Registre parcellaire (IGN) indisponible : seules vos parcelles du Carnet sont vérifiées.'; }
+    const ownF = S.fields.map(f => ({ f, poly: T.polygon(f.rings) }));
+    const ownOf = poly => { const c = T.pointOnFeature(poly); const o = ownF.find(x => T.booleanPointInPolygon(c, x.poly)); return o ? o.f : null; };
+    const rows = [], seenOwn = new Set(), filt = $('cmpIsoF').value;
+    for (const ft of rpg) {
+      if (!T.booleanIntersects(ft, buf)) continue;
+      const own = ownOf(ft), p = ft.properties || {}, grp = String(p.code_group || ''), cult = RPG_CODE[p.code_cultu] || RPG_GROUP[grp] || p.code_cultu || '?';
+      if (own && own.id === S.field.id && !onZone) continue;
+      if (own) seenOwn.add(own.id);
+      const dist = isoDist(T, base, ft, Lb, isoLines(T, ft));
+      if (onZone && dist === 0 && own && own.id === S.field.id) continue;
+      rows.push({ geo: ft, name: own ? own.name : 'Voisin · îlot ' + (p.num_ilot || '?'), own: !!own, cult, grp, ha: p.surf_parc, dist });
+    }
+    for (const o of ownF) {
+      if (o.f.id === S.field.id || seenOwn.has(o.f.id) || !T.booleanIntersects(o.poly, buf)) continue;
+      rows.push({ geo: o.poly, name: o.f.name, own: true, cult: 'culture non connue', grp: '', ha: o.f.areaHa, dist: isoDist(T, base, o.poly, Lb, isoLines(T, o.poly)) });
+    }
+    const R = rows.filter(r => !filt || r.grp === filt).sort((a, b) => a.dist - b.dist);
+    const col = r => r.grp === '2' ? '#dc2626' : r.own ? '#e0a526' : '#60a5fa';
+    CMP.iso = { type: 'FeatureCollection', features: [Object.assign(T.clone(buf), { properties: { k: 'b' } })].concat(R.map(r => ({ type: 'Feature', geometry: r.geo.geometry, properties: { k: 'p', c: col(r) } }))) };
+    CMP.maps.forEach(m => { m.resize(); m.getSource('iso') && m.getSource('iso').setData(CMP.iso); });
+    if (CMP.maps[0]) CMP.maps[0].fitBounds([[bb[0], bb[1]], [bb[2], bb[3]]], { padding: 16, duration: 0 });
+    const mz = R.filter(r => r.grp === '2');
+    $('cmpIso').innerHTML = `<p style="margin:4px 0"><b>${R.length} parcelle(s) à moins de ${fmt(d, 0)} m</b> ${onZone ? 'de la zone' : 'de ' + esc(S.field.name)}${filt ? '' : mz.length ? ` · <b class="neg">${mz.length} en maïs, la plus proche à ${fmt(mz[0].dist, 0)} m</b>` : ' · aucun maïs déclaré'}.</p>${rpgErr ? `<p class="hint">${rpgErr}</p>` : ''}
+      ${R.length ? `<div class="scroll" style="max-height:30vh"><table><tr><th>Parcelle</th><th>Culture déclarée</th><th>ha</th><th>Distance</th></tr>${R.map(r => `<tr${r.grp === '2' ? ' style="color:#dc2626;font-weight:600"' : ''}><td>${esc(r.name)}${r.own ? ' <small>(vous)</small>' : ''}</td><td>${esc(r.cult)}</td><td>${Number.isFinite(+r.ha) ? fmt(+r.ha, 1) : ''}</td><td>${r.dist < 1 ? 'contiguë' : fmt(r.dist, 0) + ' m'}</td></tr>`).join('')}</table></div>` : ''}
+      <p class="hint">Rouge : maïs · orange : vos parcelles · bleu : voisins. Distance mesurée bord à bord.</p>`;
+  } catch (err) { $('cmpIso').innerHTML = ''; flash('Périmètre impossible : ' + err.message, 7000); }
+}
+$('cmpIsoBtn').onclick = () => { $('cmpIsoBox').hidden = !$('cmpIsoBox').hidden; if (!$('cmpIsoBox').hidden) cmpIsolation(); };
+$('cmpIsoGo').onclick = cmpIsolation;
+$('cmpIsoF').onchange = cmpIsolation;
+$('cmpIsoOff').onclick = () => { CMP.iso = null; CMP.maps.forEach(m => m.getSource('iso') && m.getSource('iso').setData(EMPTY)); $('cmpIso').innerHTML = ''; $('cmpIsoBox').hidden = true; };
 // ---------- Carte Farmstar importée, zones et bandes d'essai enregistrées ----------
 // carte Farmstar : polygones ou points avec une dose, ramenés sur la grille de la parcelle (meta 'fsmap|parcelle|campagne')
 // essais : zones dessinées et bandes, gardées par parcelle (meta 'trials'), synchronisées, comparables au rendement
@@ -3125,7 +3190,7 @@ async function rematchRefs() {
     await saveRefs(); await DB.put('meta', { k: 'refs-rematch-1', when: new Date().toISOString(), n });
   } catch (e) { console.warn(e); }
 }
-window.CartoPlaine = { S, DB, selectField, showZones, map };
+window.CartoPlaine = { S, DB, selectField, showZones, map, CMP };
 // mise à jour automatique : si une nouvelle version de l'appli est en ligne, on synchronise puis on recharge
 (function () {
   const mine = ((document.querySelector('script[src*="app.js?v="]') || {}).src || '').split('v=')[1];
