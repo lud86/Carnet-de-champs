@@ -1208,6 +1208,10 @@ function innGrids(b) {
 // ---------- Couvert : biomasse sans stade ni calage obligatoire ----------
 // matière sèche = 1 t MS/ha par point de LAI (ou calage par pesées si elles existent) ; azote = chlorophylle du couvert
 const COVER_M = 1.0;
+// éléments minéraux par tonne de matière sèche : stocké / restitué à la culture suivante (ordres de grandeur, méthode MERCI
+// des Chambres d'agriculture : 3,5 t MS/ha → ~20 kg P2O5 et ~117 kg K2O restitués) ; azote : part restituée selon les légumineuses
+const COVER_EL = [['P2O5', 8, 6], ['K2O', 38, 34], ['MgO', 4, 3], ['SO3', 6, 4], ['CaO', 20, 15]];
+const COVER_TYPE = { sans: { label: 'Sans légumineuse', nr: 0.1 }, melange: { label: 'Mélange avec légumineuses', nr: 0.3 }, leg: { label: 'Légumineuses pures', nr: 0.45 } };
 function coverGrids(b, cal) {
   const n = b.lai.length, MS = new Float32Array(n).fill(NaN), QN = new Float32Array(n).fill(NaN);
   const g = cal ? bioGrid(b, cal) : null;
@@ -1218,12 +1222,22 @@ function coverGrids(b, cal) {
   }
   return { MS, QN };
 }
+function coverMinerals(b, ms, qn) {
+  const T = COVER_TYPE[(b.cv && b.cv.type) || 'melange'], r5 = v => Math.round(v / 5) * 5;
+  const rows = [['Azote (N)', qn, qn * T.nr]].concat(COVER_EL.map(([el, st, re]) => [el, ms * st, ms * re]));
+  return `<label for="cvType">Composition du couvert</label><select id="cvType">${Object.entries(COVER_TYPE).map(([k, t]) => `<option value="${k}">${t.label}</option>`).join('')}</select>
+    <div class="scroll"><table><thead><tr><th>Élément</th><th>Stocké dans le couvert (kg/ha)</th><th>Restitué à la culture suivante (kg/ha)</th></tr></thead><tbody>${rows.filter(r => Number.isFinite(r[1])).map(r => `<tr><td>${r[0]}</td><td>${fmt(r5(r[1]), 0)}</td><td><b>${fmt(r5(r[2]), 0)}</b></td></tr>`).join('')}</tbody></table></div>
+    <p class="hint">Ordres de grandeur pour ${fmt(ms, 1)} t MS/ha (méthode MERCI des Chambres d'agriculture). L'azote restitué dépend surtout des légumineuses : ${Math.round(T.nr * 100)} % ici ; sans légumineuse, il peut être nul. Phosphore et potasse sont restitués presque entièrement à la destruction. Une analyse du couvert (MERCI) donne les vraies teneurs.</p>`;
+}
 function renderCover(b, cal) {
   if (!b) { $('bioRes').innerHTML = ''; return; }
   const cg = coverGrids(b, cal), dm = C.describe(cg.MS), dq = C.describe(cg.QN);
   $('bioRes').innerHTML = `<div class="kpi"><div><b>${fmt(dm.mean, 1)}</b><span>t MS/ha en moyenne</span></div><div><b>${fmt(dm.p5, 1)}–${fmt(dm.p95, 1)}</b><span>t MS/ha selon les zones</span></div>${dq.n ? `<div><b>${fmt(dq.mean, 0)}</b><span>kg N/ha absorbés</span></div>` : ''}</div>
     <label for="cvView">Carte affichée</label><select id="cvView"><option value="ms">Biomasse (t MS/ha)</option>${dq.n ? '<option value="n">Azote absorbé (kg N/ha)</option>' : ''}</select>
+    ${coverMinerals(b, dm.mean, dq.n ? dq.mean : NaN)}
     <p class="hint">${cal ? `Biomasse calée sur vos pesées (R² ${fmt(cal.r2, 2)}).` : 'Estimation sans pesée : 1 t de matière sèche par hectare pour un point de LAI. Quelques pesées (onglet Réglages, culture Couvert) la rendent plus juste.'}${dq.n ? ` Azote estimé par la chlorophylle du couvert${dm.mean > 0 ? `, soit environ ${fmt(dq.mean / (10 * dm.mean), 1)} % d'azote dans la matière sèche` : ''}.` : ' Recalculez la biomasse pour avoir aussi l\'azote absorbé.'}</p>`;
+  $('cvType').value = (b.cv && b.cv.type) || 'melange';
+  $('cvType').onchange = async e => { b.cv = Object.assign({}, b.cv, { type: e.target.value }); await DB.put('bio', b); await refreshBioAll(); renderBio(); };
   $('cvView').value = S.cvView === 'n' && dq.n ? 'n' : 'ms'; $('cvView').onchange = e => { S.cvView = e.target.value; showBio(); };
 }
 const innClass = v => !Number.isFinite(v) ? '–' : v < 0.6 ? 'très faible' : v < 0.75 ? 'faible' : v < 0.9 ? 'moyenne' : v < 1.1 ? 'normale' : 'élevée';
