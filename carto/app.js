@@ -2048,6 +2048,9 @@ $('yieldList').onclick = async e => {
 };
 
 // ---------- Zones ----------
+// grille calculée seulement quand on l'affiche (les couches de biomasse, d'INN et de potentiel coûtent cher)
+function lazyL(o, fn) { let g = null; Object.defineProperty(o, 'grid', { enumerable: true, get() { return g || (g = fn()); } }); return o; }
+const memo = fn => { let v; return () => v || (v = fn()); };
 function layersOfField() {
   const L = [];
   for (const p of S.peaks || []) L.push({ id: 'p:' + p.year, label: `NDVI au pic ${p.year} (${frDate(p.date)})`, grid: p.grid, kind: 'ndvi', d: 2 });
@@ -2056,26 +2059,24 @@ function layersOfField() {
   for (const b of (S.bio || []).slice().sort((p, q) => q.date.localeCompare(p.date))) {
     const cal = bioCalOf(b);
     if (cal) {
-      if (cal.unit === 'dose') L.push({ id: 'b:' + b.key, label: `Dose azote ${STAGE[b.stage]} ${b.camp} (kg N/ha)`, grid: bioGrid(b, cal), kind: 'bio', d: 0, inv: true });
+      if (cal.unit === 'dose') L.push(lazyL({ id: 'b:' + b.key, label: `Dose azote ${STAGE[b.stage]} ${b.camp} (kg N/ha)`, kind: 'bio', d: 0, inv: true }, () => bioGrid(b, cal)));
       else {
-        if (cal.unit !== 'n') L.push({ id: 'b:' + b.key, label: `Biomasse ${STAGE[b.stage]} ${b.camp} (${BUNIT[cal.unit].short})`, grid: bioGrid(b, cal), kind: 'bio', d: BUNIT[cal.unit].d });
-        L.push({ id: 'n:' + b.key, label: `Azote absorbé ${STAGE[b.stage]} ${b.camp} (kg N/ha)`, grid: nGrid(b, cal), kind: 'bio', d: 0 });
+        if (cal.unit !== 'n') L.push(lazyL({ id: 'b:' + b.key, label: `Biomasse ${STAGE[b.stage]} ${b.camp} (${BUNIT[cal.unit].short})`, kind: 'bio', d: BUNIT[cal.unit].d }, () => bioGrid(b, cal)));
+        L.push(lazyL({ id: 'n:' + b.key, label: `Azote absorbé ${STAGE[b.stage]} ${b.camp} (kg N/ha)`, kind: 'bio', d: 0 }, () => nGrid(b, cal)));
       }
     }
     L.push({ id: 'l:' + b.key, label: `LAI ${STAGE[b.stage]} ${b.camp}`, grid: b.lai, kind: 'lai', d: 2 });
     if (b.stage === 'FM' && b.ccc) {
-      const ig = innGrids(b);
-      if (ig) { L.push({ id: 'i:' + b.key, label: `INN fin montaison ${b.camp}`, grid: ig.INN, kind: 'bio', d: 2 }); L.push({ id: 'q:' + b.key, label: `Azote absorbé fin montaison ${b.camp} (kg N/ha)`, grid: ig.QN, kind: 'bio', d: 0 }); L.push({ id: 'id:' + b.key, label: `Dose INN fin montaison ${b.camp} (kg N/ha)`, grid: ig.D, kind: 'bio', d: 0, inv: true }); }
+      const ig = memo(() => innGrids(b));
+      L.push(lazyL({ id: 'i:' + b.key, label: `INN fin montaison ${b.camp}`, kind: 'bio', d: 2 }, () => ig().INN)); L.push(lazyL({ id: 'q:' + b.key, label: `Azote absorbé fin montaison ${b.camp} (kg N/ha)`, kind: 'bio', d: 0 }, () => ig().QN)); L.push(lazyL({ id: 'id:' + b.key, label: `Dose INN fin montaison ${b.camp} (kg N/ha)`, kind: 'bio', d: 0, inv: true }, () => ig().D));
     }
   }
   for (const m of S.fsmaps.filter(x => S.field && x.fieldId === S.field.id)) L.push({ id: 'fs:' + m.k, label: `Carte Farmstar fin montaison ${m.camp} (kg N/ha)`, grid: m.grid, kind: 'bio', d: 0, inv: true });
   if (potYears().length >= 2) {
-    const sel = S.zones && S.zones.pot ? new Set(S.zones.pot.years) : null, pc = potCompute(sel);
-    if (pc.years.length >= 2) {
-      const tag = sel ? ` (${S.zones.pot.years.length} années${S.zones.pot.crop ? ', ' + S.zones.pot.crop : ''})` : ` (${pc.years.length} années)`;
-      L.push({ id: 'pot', label: `Potentiel pluriannuel${tag} (% de la moyenne)`, grid: pc.P.map(v => v * 100), kind: 'pot', d: 0 });
-      L.push({ id: 'potsd', label: `Écart entre années${tag} (± %)`, grid: pc.SD.map(v => v * 100), kind: 'pot', d: 0, inv: true });
-    }
+    const sel = S.zones && S.zones.pot ? new Set(S.zones.pot.years) : null, pc = memo(() => potCompute(sel));
+    const tag = sel ? ` (${S.zones.pot.years.length} années${S.zones.pot.crop ? ', ' + S.zones.pot.crop : ''})` : ` (${potYears().length} années)`;
+    L.push(lazyL({ id: 'pot', label: `Potentiel pluriannuel${tag} (% de la moyenne)`, kind: 'pot', d: 0 }, () => pc().P.map(v => v * 100)));
+    L.push(lazyL({ id: 'potsd', label: `Écart entre années${tag} (± %)`, kind: 'pot', d: 0, inv: true }, () => pc().SD.map(v => v * 100)));
   }
   return L;
 }
@@ -2447,6 +2448,8 @@ function cmpProbe(lngLat) {
   if (!lngLat) return; CMP.last = lngLat;
   const g = S.g, i = Math.floor((lngLat.lng - g.west) / g.dLon), j = Math.floor((g.north - lngLat.lat) / g.dLat), k = j * g.nx + i;
   const inside = i >= 0 && j >= 0 && i < g.nx && j < g.ny && S.mask[k];
+  // même cellule que la fois précédente : rien à redessiner
+  const key = (inside ? k : -1) + '|' + $('cmpSelA').value + '|' + $('cmpSelB').value; if (key === CMP.lastK) return; CMP.lastK = key;
   const pt = inside ? { type: 'FeatureCollection', features: [{ type: 'Feature', geometry: { type: 'Point', coordinates: [lngLat.lng, lngLat.lat] } }] } : EMPTY;
   CMP.maps.forEach(m => m.getSource('pt') && m.getSource('pt').setData(pt));
   if (!inside) { $('cmpRead').innerHTML = 'Hors de la parcelle.'; return; }
@@ -2475,7 +2478,7 @@ function cmpMap(el) {
     cmpRender(CMP.maps.indexOf(m));
   });
   m.on('move', () => { if (CMP.sync) return; CMP.sync = true; const o = CMP.maps.find(x => x !== m); if (o) o.jumpTo({ center: m.getCenter(), zoom: m.getZoom(), bearing: m.getBearing() }); CMP.sync = false; });
-  m.on('mousemove', e => cmpProbe(e.lngLat));
+  m.on('mousemove', e => { CMP.pending = e.lngLat; if (!CMP.raf) CMP.raf = requestAnimationFrame(() => { CMP.raf = 0; cmpProbe(CMP.pending); }); });
   m.on('click', e => { if (CMP.drawing) { CMP.zone.push([e.lngLat.lng, e.lngLat.lat]); cmpZoneShow(); return; } cmpProbe(e.lngLat); });
   m.on('dblclick', e => { if (CMP.drawing) { e.preventDefault(); cmpZoneEnd(); } });
   return m;
@@ -2510,8 +2513,10 @@ function cmpZoneShow() {
   if (CMP.drawing) $('cmpRead').textContent = CMP.zone.length < 3 ? `Touchez la carte pour placer les points de la zone (${CMP.zone.length}/3 minimum), puis « Terminer la zone ».` : `${CMP.zone.length} points · « Terminer la zone » ou double-clic.`;
 }
 function cmpZoneStats() {
-  const ring = C.closeRing(CMP.zone.slice()), g = S.g, inZ = [];
-  for (let j = 0; j < g.ny; j++) for (let i = 0; i < g.nx; i++) { const k = j * g.nx + i; if (!S.mask[k]) continue; const c = C.cellCenter(g, i, j); if (C.pointInPolygon(c[0], c[1], [ring])) inZ.push(k); }
+  const ring = C.closeRing(CMP.zone.slice()), g = S.g, inZ = [], xs = ring.map(p => p[0]), ys = ring.map(p => p[1]);
+  const i0 = Math.max(0, Math.floor((Math.min(...xs) - g.west) / g.dLon)), i1 = Math.min(g.nx - 1, Math.ceil((Math.max(...xs) - g.west) / g.dLon));
+  const j0 = Math.max(0, Math.floor((g.north - Math.max(...ys)) / g.dLat)), j1 = Math.min(g.ny - 1, Math.ceil((g.north - Math.min(...ys)) / g.dLat));
+  for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { const k = j * g.nx + i; if (!S.mask[k]) continue; const c = C.cellCenter(g, i, j); if (C.pointInPolygon(c[0], c[1], [ring])) inZ.push(k); }
   if (!inZ.length) { $('cmpZone').hidden = false; $('cmpZone').innerHTML = 'La zone ne recouvre pas la parcelle.'; return; }
   const ha = inZ.length * g.cell * g.cell / 1e4;
   const row = side => {
@@ -2596,7 +2601,7 @@ async function cmpIsolation() {
     if (CMP.maps[0]) CMP.maps[0].fitBounds([[bb[0], bb[1]], [bb[2], bb[3]]], { padding: 16, duration: 0 });
     const mz = R.filter(r => r.grp === '2');
     $('cmpIso').innerHTML = `<p style="margin:4px 0"><b>${R.length} parcelle(s) à moins de ${fmt(d, 0)} m</b> ${onZone ? 'de la zone' : 'de ' + esc(S.field.name)}${filt ? '' : mz.length ? ` · <b class="neg">${mz.length} en maïs, la plus proche à ${fmt(mz[0].dist, 0)} m</b>` : ' · aucun maïs déclaré'}.</p>${rpgErr ? `<p class="hint">${rpgErr}</p>` : ''}
-      ${R.length ? `<div class="scroll" style="max-height:30vh"><table><tr><th>Parcelle</th><th>Culture déclarée</th><th>ha</th><th>Distance</th></tr>${R.map(r => `<tr${r.grp === '2' ? ' style="color:#dc2626;font-weight:600"' : ''}><td>${esc(r.name)}${r.own ? ' <small>(vous)</small>' : ''}</td><td>${esc(r.cult)}</td><td>${Number.isFinite(+r.ha) ? fmt(+r.ha, 1) : ''}</td><td>${r.dist < 1 ? 'contiguë' : fmt(r.dist, 0) + ' m'}</td></tr>`).join('')}</table></div>` : ''}
+      ${R.length ? `<div class="scroll"><table><tr><th>Parcelle</th><th>Culture déclarée</th><th>ha</th><th>Distance</th></tr>${R.map(r => `<tr${r.grp === '2' ? ' style="color:#dc2626;font-weight:600"' : ''}><td>${esc(r.name)}${r.own ? ' <small>(vous)</small>' : ''}</td><td>${esc(r.cult)}</td><td>${Number.isFinite(+r.ha) ? fmt(+r.ha, 1) : ''}</td><td>${r.dist < 1 ? 'contiguë' : fmt(r.dist, 0) + ' m'}</td></tr>`).join('')}</table></div>` : ''}
       <p class="hint">Rouge : maïs · orange : vos parcelles · bleu : voisins. Distance mesurée bord à bord.</p>`;
   } catch (err) { $('cmpIso').innerHTML = ''; flash('Périmètre impossible : ' + err.message, 7000); }
 }

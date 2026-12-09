@@ -77,12 +77,12 @@ th{font-weight:600;color:var(--mute)}
  nav.tabs button{padding:10px 6px;font-size:13px}
 }
 @media(prefers-reduced-motion:no-preference){.bar i{transition:width .3s}}
-  #cmp{position:fixed;inset:0;z-index:50;background:var(--bg);display:flex;flex-direction:column}
+  #cmp{position:fixed;inset:0;z-index:50;background:var(--bg);display:flex;flex-direction:column;overflow-y:auto}
   #cmp[hidden],#cmp [hidden]{display:none!important}
-  .cmp-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line)}
-  .cmp-panes{flex:1;display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:6px;min-height:0}
+  .cmp-head{position:sticky;top:0;z-index:2;background:var(--bg);display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line)}
+  .cmp-panes{flex:none;display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:6px}
   .cmp-pane{display:flex;flex-direction:column;gap:6px;min-height:0}
-  .cmp-map{flex:1;min-height:0;border-radius:8px;overflow:hidden;border:1px solid var(--line)}
+  .cmp-map{flex:none;height:max(280px,62vh);border-radius:8px;overflow:hidden;border:1px solid var(--line)}
   .cmp-leg{font-size:12px;min-height:30px}
   .cmp-leg .ramp{height:8px;border-radius:4px;margin:3px 0}
   .cmp-leg .ends{display:flex;justify-content:space-between}
@@ -92,7 +92,7 @@ th{font-weight:600;color:var(--mute)}
   .cmp-zone table{width:100%;border-collapse:collapse}.cmp-zone td,.cmp-zone th{padding:2px 6px;text-align:left}
   #cmpDraw.on{background:#2b6cb0;color:#fff;border-color:#2b6cb0}
   @media(max-width:760px){.cmp-head{flex-wrap:wrap}.cmp-head .btn.small{padding:4px 8px;font-size:13px}}
-  @media(max-width:760px){.cmp-panes{grid-template-columns:1fr;grid-template-rows:1fr 1fr}.cmp-leg{min-height:24px}}
+  @media(max-width:760px){.cmp-panes{grid-template-columns:1fr}.cmp-map{height:max(220px,38vh)}.cmp-leg{min-height:24px}}
   details.more{margin:12px 0;border:1px solid var(--line);border-radius:8px;padding:0 12px}
   details.more>summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:600;color:var(--accent,#5ec28a)}
   details.more[open]{padding-bottom:12px}
@@ -113,7 +113,7 @@ th{font-weight:600;color:var(--mute)}
     <div class="cmp-pane"><select id="cmpSelB" aria-label="Carte de droite"></select><div class="cmp-map" id="cmpMapB"></div><div class="cmp-leg" id="cmpLegB"></div></div>
   </div>
   <div class="cmp-zone" id="cmpZone" hidden></div>
-  <div class="cmp-zone" id="cmpIsoBox" style="max-height:45vh;overflow:auto" hidden>
+  <div class="cmp-zone" id="cmpIsoBox" hidden>
     <div class="row" style="margin:0;align-items:flex-end;gap:8px">
       <div style="flex:0 0 auto"><label for="cmpIsoD" style="margin-top:0">Distance d'isolement (m)</label><input type="number" id="cmpIsoD" value="300" min="10" max="5000" step="10" style="width:110px"></div>
       <div style="flex:0 0 auto"><label for="cmpIsoF" style="margin-top:0">Parcelles voisines</label><select id="cmpIsoF"><option value="">Toutes les cultures</option><option value="2">Maïs seulement</option></select></div>
@@ -343,7 +343,7 @@ th{font-weight:600;color:var(--mute)}
           </div>
           <div class="scroll" id="sampleList"></div>
         </div>
-        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-09-1</p>
+        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-09-2</p>
       </div>
     </section>
 
@@ -505,7 +505,7 @@ th{font-weight:600;color:var(--mute)}
 <script src="lib/proj4.js"></script>
 <script src="lib/shp.min.js"></script>
 <script src="lib/jszip.min.js"></script>
-<script src="core.js?v=2026-12-09-1"></script>
-<script src="app.js?v=2026-12-09-1"></script>
+<script src="core.js?v=2026-12-09-2"></script>
+<script src="app.js?v=2026-12-09-2"></script>
 </body>
 </html>
