@@ -903,7 +903,8 @@ const S2B = ['green', 'red', 'rededge1', 'rededge2', 'rededge3', 'nir08', 'swir1
 const IDX = { lai: { label: 'LAI (ESA)', d: 2 }, cire: { label: 'CI red-edge', d: 2 }, ndre: { label: 'NDRE', d: 3 }, ndvi: { label: 'NDVI', d: 3 } };
 S.bio = []; S.samples = []; S.sampling = false;
 function bioCamp() { return +$('bioCamp').value; }
-function bioStage() { return $('bioStage').value; }
+// stade affiché ; s'il n'est pas valable pour la culture (couvert…), le premier stade de la culture
+function bioStage() { const v = $('bioStage').value, st = stagesFor(bioCrop()); return st.includes(v) ? v : st[0]; }
 // fin montaison : Farmstar prend l'image juste avant la dernière feuille étalée ; date DFE par campagne (20 avril par défaut)
 // DFE par parcelle : saisie (synchronisée), sinon celle des références Farmstar de la parcelle, sinon le 20 avril.
 // Farmstar fait son diagnostic environ 3 semaines avant la DFE (2026 : 14 à 29 jours, médiane 21).
@@ -928,7 +929,8 @@ function initBio() {
   setBioUnits();
   const now = new Date(), c0 = now.getMonth() >= 7 ? now.getFullYear() + 1 : now.getFullYear();
   $('bioCamp').innerHTML = Array.from({ length: c0 - 2017 }, (_, i) => c0 - i).map(c => `<option value="${c}">${c - 1}–${c}</option>`).join('');
-  $('bioStage').value = now.getMonth() >= 7 ? 'EH' : 'SH';
+  const st0 = now.getMonth() >= 7 ? 'EH' : 'SH';
+  if (stagesFor(bioCrop()).includes(st0)) $('bioStage').value = st0;
   setBioWindow();
 }
 function setBioStages() {
