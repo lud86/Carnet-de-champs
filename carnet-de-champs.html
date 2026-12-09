@@ -702,26 +702,30 @@
           <div class="panel-title">Synchronisation multi-appareils (GitHub)</div>
           <div class="panel-body">
             <p class="sub" style="margin-top:0;">
-              Stocke les données (champs, interventions, types) dans un fichier sur un dépôt GitHub
-              <strong>privé</strong>, pour les retrouver sur tous tes appareils, y compris ton téléphone.
-              Utilise un dépôt séparé de celui qui héberge l'appli — tes données de facturation ne doivent pas être publiques.
+              Colle ta clé d'accès GitHub puis appuie sur <strong>Connecter</strong> : tu retrouves tes données
+              (et celles de Carto Plaine) sur cet appareil.
             </p>
             <div class="interv-form" style="grid-template-columns:1fr 1fr;">
-              <div>
-                <label class="field-label">Propriétaire / dépôt</label>
-                <input type="text" id="ghRepo" placeholder="ex. lud86/carnet-de-champs-data">
-              </div>
-              <div>
-                <label class="field-label">Chemin du fichier</label>
-                <input type="text" id="ghPath" placeholder="carnet-donnees.json" value="carnet-donnees.json">
-              </div>
               <div class="full">
-                <label class="field-label">Jeton d'accès personnel (Personal Access Token)</label>
+                <label class="field-label">Clé d'accès (jeton GitHub)</label>
                 <div style="display:flex;gap:8px;">
                   <input type="password" id="ghToken" placeholder="ghp_..." autocomplete="off" style="flex:1;">
                   <button type="button" class="btn small" id="btnToggleGhToken">Afficher</button>
                 </div>
               </div>
+              <details class="full">
+                <summary class="field-label" style="cursor:pointer">Réglages avancés (dépôt et fichier)</summary>
+                <div class="interv-form" style="grid-template-columns:1fr 1fr;margin-top:8px;">
+                  <div>
+                    <label class="field-label">Dépôt de données</label>
+                    <input type="text" id="ghRepo" placeholder="automatique : carnet-de-champs-data">
+                  </div>
+                  <div>
+                    <label class="field-label">Chemin du fichier</label>
+                    <input type="text" id="ghPath" placeholder="carnet-donnees.json" value="carnet-donnees.json">
+                  </div>
+                </div>
+              </details>
               <div class="full" style="display:flex;gap:10px;">
                 <button class="btn primary" id="btnGhConnect">Connecter</button>
                 <button class="btn" id="btnGhReload">Recharger maintenant</button>
@@ -940,17 +944,24 @@ async function ghLoadNow(silent){
 }
 
 async function connectGithub(){
-  const repo = document.getElementById('ghRepo').value.trim();
+  let repo = document.getElementById('ghRepo').value.trim().replace(/^https?:\/\/github\.com\//, '').replace(/\/$/, '');
   const path = document.getElementById('ghPath').value.trim() || 'carnet-donnees.json';
   const token = document.getElementById('ghToken').value.trim();
 
-  if(!repo || !repo.includes('/')){
-    toast("Indique le dépôt au format propriétaire/nom (ex. lud86/carnet-de-champs-data)");
+  if(!token){
+    toast("Colle d'abord ta clé d'accès");
     return;
   }
-  if(!token){
-    toast("Le jeton d'accès personnel est requis");
-    return;
+  // dépôt deviné : propriétaire de la clé + carnet-de-champs-data (ou le nom saisi sans propriétaire)
+  if(!repo.includes('/')){
+    try{
+      const u = await fetch('https://api.github.com/user', {headers:{Authorization:'Bearer ' + token, Accept:'application/vnd.github+json'}});
+      if(u.status === 401){ toast("GitHub ne reconnaît pas cette clé (vérifie qu'elle est complète et pas expirée)"); return; }
+      const login = u.ok ? (await u.json()).login : (location.hostname.endsWith('.github.io') ? location.hostname.split('.')[0] : '');
+      if(!login){ toast("Impossible de trouver ton compte GitHub : indique le dépôt dans Réglages avancés"); return; }
+      repo = login + '/' + (repo || 'carnet-de-champs-data');
+    }catch(e){ toast("GitHub injoignable : vérifie la connexion internet"); return; }
+    document.getElementById('ghRepo').value = repo;
   }
   ghConfig = {repo, path, token};
 
@@ -2065,7 +2076,7 @@ document.getElementById('btnPickLogsFolder').addEventListener('click', pickLogsF
 document.getElementById('btnRefreshFolder').addEventListener('click', ()=>refreshFieldsFromFolder(true));
 document.getElementById('btnGoToGithub').addEventListener('click', ()=>{
   document.querySelector('.tab-btn[data-view="donnees"]').click();
-  document.getElementById('ghRepo').scrollIntoView({behavior:'smooth', block:'center'});
+  document.getElementById('ghToken').scrollIntoView({behavior:'smooth', block:'center'});
 });
 document.getElementById('btnGhConnect').addEventListener('click', connectGithub);
 document.getElementById('btnGhReload').addEventListener('click', ()=>ghLoadNow(false));
