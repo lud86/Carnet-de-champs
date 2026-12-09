@@ -1022,6 +1022,7 @@ $('btnBio').onclick = async () => {
   if (!S.field) return;
   const btn = $('btnBio'); btn.disabled = true;
   try {
+    if (!$('bioFrom').value || !$('bioTo').value || $('bioFrom').value > $('bioTo').value) setBioWindow();
     const b = C.bboxOf(S.field.rings), from = $('bioFrom').value, to = $('bioTo').value;
     status(`Recherche des images Sentinel-2 du ${frDate(from)} au ${frDate(to)}…`);
     const items = (await stacSearch(SRC.S2, b, null, 100, `${from}T00:00:00Z/${to}T23:59:59Z`)).filter(it => footprintContains(it, b));
@@ -1031,7 +1032,10 @@ $('btnBio').onclick = async () => {
     if (!cand.length) throw new Error('aucune image sur cette période');
     // visibilité de la parcelle sur chaque date (NDVI rapide, gardé dans l'historique)
     let i = 0; const res = [];
+    // couvert : on part de l'image la plus récente et on s'arrête à la première bien dégagée (sinon des dizaines de dates)
+    if (bioStage() === 'CV') cand.reverse();
     for (const it of cand) {
+      if (bioStage() === 'CV' && res.some(r => r.valid >= 0.9)) break;
       i++; status(`Nuages sur la parcelle… ${i}/${cand.length}`, i / cand.length);
       let sc = S.scenes.find(s => s.id === it.id && s.v === 3);
       if (!sc) { try { sc = await processItem(it, 'S2'); if (sc) { await DB.put('scenes', sc); S.scenes = S.scenes.filter(x => x.key !== sc.key).concat(sc); } } catch (e) { console.warn(e); } }
@@ -1054,7 +1058,8 @@ $('btnBio').onclick = async () => {
       const before = ok.filter(r => d(r) <= dfe);
       pick = inW(clear) || inW(ok) || before[before.length - 1] || ok[0] || pick;
     }
-    if (!pick || pick.valid < 0.3) throw new Error('pas d\'image assez dégagée sur la parcelle pendant cette période');
+    if (bioStage() === 'CV') { res.sort((p, q) => p.it.properties.datetime.localeCompare(q.it.properties.datetime)); const ok = res.filter(r => r.valid >= 0.9); pick = ok.length ? ok[ok.length - 1] : res.filter(r => r.valid >= 0.5).pop() || res.slice().sort((p, q) => q.valid - p.valid)[0]; }
+    if (!pick || pick.valid < 0.3) throw new Error(`pas d'image assez dégagée sur la parcelle pendant cette période (${res.length} dates regardées, au mieux ${Math.round(Math.max(0, ...res.map(r => r.valid)) * 100)} % visible)`);
     await computeBio(pick.it);
   } catch (err) { status(''); flash('Biomasse : ' + err.message, 8000); }
   btn.disabled = false; renderBio(); renderSat();
