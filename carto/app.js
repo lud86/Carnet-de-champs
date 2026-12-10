@@ -2104,11 +2104,31 @@ $('yieldList').onclick = async e => {
 // grille calculée seulement quand on l'affiche (les couches de biomasse, d'INN et de potentiel coûtent cher)
 function lazyL(o, fn) { let g = null; Object.defineProperty(o, 'grid', { enumerable: true, get() { return g || (g = fn()); } }); return o; }
 const memo = fn => { let v; return () => v || (v = fn()); };
+// menus de cartes regroupés : une rubrique par récolte (toutes ses couches dedans), par campagne de biomasse, etc.
+function layerGroup(l) {
+  const id = l.id, cp = c => `${c - 1}–${c}`;
+  if (id.startsWith('p:')) return ['NDVI au pic (chaque année)', l.label];
+  if (id.startsWith('s:')) { const m = l.label.match(/(\d{2})\/(\d{2})\/(\d{4})/); return [`Images satellite ${m ? m[3] : ''}`.trim(), l.label]; }
+  if (id.startsWith('y:')) {
+    const y = S.yields.find(x => id === 'y:' + x.id || id.startsWith('y:' + x.id + '|')), t = y ? yieldLabel(y).replace(/^Rendement /, '') : '';
+    return [`Récolte ${t}`, l.short || l.label.replace(' · ' + t, '').replace(t, '').replace(/\s+\(/, ' (').trim()];
+  }
+  const b = /^(b|n|l|cv|cn|i|q|id):/.test(id) && (S.bio || []).find(x => id.endsWith(':' + x.key));
+  if (b) return [`Biomasse ${cp(b.camp)} · ${STAGE[b.stage]}`, l.label.replace(` ${STAGE[b.stage]}`, '').replace(` ${b.camp}`, '').replace(/ (fin montaison|couvert)/, '')];
+  if (id.startsWith('fs:')) return ['Cartes Farmstar', l.label];
+  if (id === 'pot' || id === 'potsd') return ['Potentiel sur plusieurs années', l.label];
+  return ['Zones et modulation', l.label];
+}
+function layerOptions(L) {
+  const G = new Map();
+  for (const l of L) { const [g, t] = layerGroup(l); if (!G.has(g)) G.set(g, []); G.get(g).push(`<option value="${esc(l.id)}">${esc(t)}</option>`); }
+  return [...G].map(([g, o]) => `<optgroup label="${esc(g)}">${o.join('')}</optgroup>`).join('');
+}
 function layersOfField() {
   const L = [];
   for (const p of S.peaks || []) L.push({ id: 'p:' + p.year, label: `NDVI au pic ${p.year} (${frDate(p.date)})`, grid: p.grid, kind: 'ndvi', d: 2 });
   for (const s of S.scenes.slice().reverse()) if (s.valid >= 0.8) L.push({ id: 's:' + s.key, label: sceneLabel(s), grid: s.grid, kind: 'ndvi', d: 2 });
-  for (const y of S.yields) { L.push({ id: 'y:' + y.id, label: yieldLabel(y) + ' (t/ha)', grid: y.grid, kind: 'yield', d: 2 }); for (const [k, gr] of Object.entries(y.layerGrids || {})) { const i = varInfo(k); L.push({ id: 'y:' + y.id + '|' + k, label: `${i.label} · ${yieldLabel(y).replace(/^Rendement /, '')}${i.unit ? ` (${i.unit})` : ''}`, grid: gr, kind: 'yield', d: i.d }); } }
+  for (const y of S.yields) { L.push({ id: 'y:' + y.id, short: 'Rendement (t/ha)', label: yieldLabel(y) + ' (t/ha)', grid: y.grid, kind: 'yield', d: 2 }); for (const [k, gr] of Object.entries(y.layerGrids || {})) { const i = varInfo(k); L.push({ id: 'y:' + y.id + '|' + k, short: `${i.label}${i.unit ? ` (${i.unit})` : ''}`, label: `${i.label} · ${yieldLabel(y).replace(/^Rendement /, '')}${i.unit ? ` (${i.unit})` : ''}`, grid: gr, kind: 'yield', d: i.d }); } }
   for (const b of (S.bio || []).slice().sort((p, q) => q.date.localeCompare(p.date))) {
     const cal = bioCalOf(b);
     if (cal) {
@@ -2272,7 +2292,7 @@ function renderZones() {
   renderPotForm();
   const L = layersOfField();
   const prev = $('zSrc').value;
-  $('zSrc').innerHTML = L.length ? L.map(l => `<option value="${esc(l.id)}">${esc(l.label)}</option>`).join('') : '<option value="">Aucune couche : récupérez des images ou importez un rendement</option>';
+  $('zSrc').innerHTML = L.length ? layerOptions(L) : '<option value="">Aucune couche : récupérez des images ou importez un rendement</option>';
   if (L.some(l => l.id === prev)) $('zSrc').value = prev;
   else { const m = L.find(l => l.label.startsWith('NDVI moyen')); if (m) $('zSrc').value = m.id; }
   const z = S.zones;
@@ -2541,7 +2561,7 @@ $('btnCmp').onclick = () => {
   if (!S.field) return flash("Choisissez d'abord une parcelle.");
   CMP.layers = cmpLayers(); CMP.last = null;
   // sans carte calculée, on ouvre quand même (photo aérienne) : utile pour dessiner une zone ou vérifier un isolement
-  const opts = CMP.layers.length ? CMP.layers.map(l => `<option value="${esc(l.id)}">${esc(l.label)}</option>`).join('') : '<option value="">Photo aérienne seule</option>';
+  const opts = CMP.layers.length ? layerOptions(CMP.layers) : '<option value="">Photo aérienne seule</option>';
   $('cmpSelA').innerHTML = opts; $('cmpSelB').innerHTML = opts;
   if (CMP.layers.length) { const prefA = CMP.layers.find(l => l.kind === 'bio') || CMP.layers[0], prefB = CMP.layers.find(l => l.kind === 'yield') || CMP.layers.find(l => l !== prefA) || prefA;
     $('cmpSelA').value = prefA.id; $('cmpSelB').value = prefB.id; }
