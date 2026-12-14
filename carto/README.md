@@ -87,3 +87,7 @@ Biomasse, blé fin montaison : import de la carte Farmstar (shapefile .zip ou Ge
 ## Périmètre d'isolement
 
 Écran Comparer, bouton « Périmètre » : tampon de la distance choisie autour de la zone dessinée ou enregistrée (sinon du contour de la parcelle), calculé avec Turf (lib/turf.min.js, chargé à la demande). Parcelles du Carnet et parcelles voisines du RPG (WFS IGN `RPG.LATEST:parcelles_graphiques`, dernière déclaration publiée) qui touchent le tampon, avec culture déclarée et distance bord à bord ; filtre « Maïs seulement ». Comparer s'ouvre aussi sans carte calculée (photo aérienne seule).
+
+## Applications RateController
+
+Le Carnet (onglet Récoltes, tablette du tracteur) lie `Documents\RateController` et lit `Jobs\*\RateData.csv` (un point par seconde : position, AppliedRate1…5, largeur) et le profil (`Profiles\*\*.rcs` : nom du produit, unité). Par champ, jour et produit : surface (distance × largeur), quantité, dose moyenne et grille 10 m (base64, `scale` si dose > 254), dans `applications` du fichier du Carnet. Carto Plaine les montre dans Comparer (« Application <date> », couche « Dose appliquée »).

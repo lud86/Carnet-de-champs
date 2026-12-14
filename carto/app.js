@@ -2116,6 +2116,7 @@ function layerGroup(l) {
   const b = /^(b|n|l|cv|cn|i|q|id):/.test(id) && (S.bio || []).find(x => id.endsWith(':' + x.key));
   if (b) return [`Biomasse ${cp(b.camp)} · ${STAGE[b.stage]}`, l.label.replace(` ${STAGE[b.stage]}`, '').replace(` ${b.camp}`, '').replace(/ (fin montaison|couvert)/, '')];
   if (id.startsWith('fs:')) return ['Cartes Farmstar', l.label];
+  if (id.startsWith('ap:')) return [`Application ${frDate(l.app.date)}${l.app.prescription ? ' · carte ' + l.app.prescription : ''}`, l.short];
   if (id === 'pot' || id === 'potsd') return ['Potentiel sur plusieurs années', l.label];
   return ['Zones et modulation', l.label];
 }
@@ -2145,6 +2146,9 @@ function layersOfField() {
       L.push(lazyL({ id: 'i:' + b.key, label: `INN fin montaison ${b.camp}`, kind: 'bio', d: 2 }, () => ig().INN)); L.push(lazyL({ id: 'q:' + b.key, label: `Azote absorbé fin montaison ${b.camp} (kg N/ha)`, kind: 'bio', d: 0 }, () => ig().QN)); L.push(lazyL({ id: 'id:' + b.key, label: `Dose INN fin montaison ${b.camp} (kg N/ha)`, kind: 'bio', d: 0, inv: true }, () => ig().D));
     }
   }
+  // applications réelles (RateController, lues par le Carnet sur la tablette)
+  const fa = S.field && S.field.carnetId && CARNET.data ? (CARNET.data.applications || []).filter(a => a.fieldId === S.field.carnetId && a.grid && a.grid.v) : [];
+  for (const a of fa.sort((p, q) => String(q.date).localeCompare(String(p.date)))) L.push(lazyL({ id: 'ap:' + a.id, label: `Dose appliquée ${a.product || ''} ${frDate(a.date)} (${a.unit || 'L/ha'})`, short: `Dose appliquée ${a.product || ''} (${a.unit || 'L/ha'})`, app: a, kind: 'bio', d: 0 }, () => carnetGrid(a, S.g, S.mask)));
   for (const m of S.fsmaps.filter(x => S.field && x.fieldId === S.field.id)) L.push({ id: 'fs:' + m.k, label: `Carte Farmstar fin montaison ${m.camp} (kg N/ha)`, grid: m.grid, kind: 'bio', d: 0, inv: true });
   if (potYears().length >= 2) {
     const sel = S.zones && S.zones.pot ? new Set(S.zones.pot.years) : null, pc = memo(() => potCompute(sel));
@@ -2908,7 +2912,7 @@ function carnetGrid(h, g, mask) {
     const c = C.cellCenter(g, i, j);
     const cx = Math.floor((c[0] - hg.lon0) * mlon / hg.step), cy = Math.floor((c[1] - hg.lat0) * mlat / hg.step);
     if (cx < 0 || cy < 0 || cx >= hg.nx || cy >= hg.ny) continue;
-    const v = V[cy * hg.nx + cx]; if (v !== 255) out[k] = v / 10;
+    const v = V[cy * hg.nx + cx]; if (v !== 255) out[k] = hg.scale ? v * hg.scale : v / 10;
   }
   return out;
 }

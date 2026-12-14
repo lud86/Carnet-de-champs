@@ -620,6 +620,26 @@
         </div>
 
         <div class="panel">
+          <div class="panel-body">
+            <p class="sub" style="margin-top:0;">
+              <strong>Applications (RateController)</strong> — sur la tablette du tracteur, lie le dossier <code>Documents\RateController</code>
+              (ou <code>Documents</code>). L'appli lit les chantiers (<code>Jobs\…\RateData.csv</code>), rattache chaque point au champ,
+              et calcule par champ, par jour et par produit : surface, quantité, dose moyenne et carte de dose appliquée,
+              visible ensuite dans Carto Plaine (écran Comparer).
+            </p>
+            <div class="conn-status" style="margin-bottom:10px;flex-wrap:wrap;gap:8px;">
+              <span class="conn-dot off" id="rcDot"></span>
+              <span id="rcLabel" style="color:var(--muted);flex:1 1 280px;">Aucun dossier RateController lié</span>
+              <button class="btn small" id="btnRcPick">Lier le dossier RateController</button>
+              <button class="btn small" id="btnRcRefresh">Relire</button>
+              <button class="btn small" id="btnRcImport">Importer un ZIP</button>
+              <input type="file" id="rcFileInput" accept=".zip,.csv" multiple style="display:none;">
+            </div>
+            <div id="rcList"></div>
+          </div>
+        </div>
+
+        <div class="panel">
           <div class="panel-title">Récoltes par champ et par jour</div>
           <div id="yfList"></div>
         </div>
@@ -807,6 +827,7 @@ const DEFAULT_COMPANY_INFO = {
 let state = {
   fields: {},          // id -> {id,name,client,boundary:[[lat,lon],...],areaHa,source}
   interventions: [],   // {id,fieldId,type,date,client,areaHa,price,detail1,detail2,details,notes,invoiced}
+  applications: [],    // applications RateController : {id,fieldId,date,product,unit,ha,qty,mean,grid}
   harvests: [],        // récoltes YieldFlo : {id,fieldId,fieldName,date,crop,tonnes,ha,tha,moist,stats,grid,...}
   types: [...DEFAULT_TYPES],   // {name, price, field1Label, field2Label}
   companyInfo: {...DEFAULT_COMPANY_INFO},
@@ -822,7 +843,8 @@ function normalizeState(loaded){
   merged.companyInfo = Object.assign({...DEFAULT_COMPANY_INFO}, merged.companyInfo||{});
   if(!Array.isArray(merged.logSessions)) merged.logSessions = [];
   if(!merged.machineStats || typeof merged.machineStats !== 'object') merged.machineStats = {};
-  if(!Array.isArray(merged.harvests)) merged.harvests = [];   // récoltes YieldFlo (17/11/2026)
+  if(!Array.isArray(merged.harvests)) merged.harvests = [];
+  if(!Array.isArray(merged.applications)) merged.applications = [];   // applications RateController (14/12/2026)   // récoltes YieldFlo (17/11/2026)
   return merged;
 }
 
@@ -3540,6 +3562,178 @@ function yfPdf(){
   doc.save('Rendement_' + (f ? f.name : h.fieldName).replace(/[^\wÀ-ÿ-]+/g, '_') + '_' + h.date + '.pdf');
 }
 
+
+/* ===================== RateController : doses réellement appliquées =====================
+   Lit Documents\RateController\Jobs\*\RateData.csv (un point par seconde : position, dose de chaque produit,
+   largeur), rattache les points aux champs, et garde par champ/jour/produit une grille de dose (10 m, base64)
+   dans state.applications : elle part vers GitHub avec le reste et Carto Plaine l'affiche. */
+var rcDirHandle = null;
+function rcParseProfile(text){
+  var P = {};
+  text.split(/\r?\n/).forEach(function(l){ var m = l.match(/^Product_(\d)_(\w+)=(.*)$/); if(m){ (P[m[1]] = P[m[1]] || {})[m[2]] = m[3].trim(); } });
+  return P;
+}
+function rcUnit(p){
+  var q = (p && p.QuantityDescription || '').toLowerCase(), u = /litre|liter/.test(q) ? 'L' : /kilo|kg/.test(q) ? 'kg' : /gallon/.test(q) ? 'gal' : (p && p.QuantityDescription) || 'unités';
+  var cov = p && p.CoverageUnits;
+  return u + (cov === '1' ? '/ha' : cov === '0' ? '/ac' : cov === '2' ? '/min' : '/ha');
+}
+function rcBuild(jobs, profile, fields){
+  var STEP = 10, fs = yfPrepFields(fields), groups = {}, outside = 0, lastField = null;
+  jobs.forEach(function(J){
+    var lines = J.csv.split(/\r?\n/), head = (lines[0] || '').split(',');
+    var iT = head.indexOf('Timestamp'), iLa = head.indexOf('Latitude'), iLo = head.indexOf('Longitude'), iW = head.indexOf('WidthMeters');
+    var iR = [1, 2, 3, 4, 5].map(function(n){ return head.indexOf('AppliedRate' + n); });
+    if(iLa < 0 || iLo < 0) return;
+    var prev = null;
+    for(var li = 1; li < lines.length; li++){
+      var c = lines[li].split(','); if(c.length < head.length) continue;
+      var lat = +c[iLa], lon = +c[iLo], w = +c[iW] || 0, t = Date.parse(c[iT]);
+      if(!isFinite(lat) || !isFinite(lon) || !lat) continue;
+      var dHa = 0;
+      if(prev && t - prev.t <= 5000){ var dy = (lat - prev.lat) * 111320, dx = (lon - prev.lon) * 111320 * Math.cos(lat * Math.PI / 180), d = Math.sqrt(dx * dx + dy * dy); if(d < 40) dHa = d * w / 1e4; }
+      prev = {lat: lat, lon: lon, t: t};
+      var f = (lastField && yfInField(lat, lon, lastField)) ? lastField : null;
+      if(!f){ for(var i = 0; i < fs.length; i++) if(yfInField(lat, lon, fs[i])){ f = fs[i]; break; } }
+      var any = false;
+      for(var pi = 0; pi < 5; pi++){
+        if(iR[pi] < 0) continue;
+        var r = +c[iR[pi]]; if(!(r > 0 && r < 5000)) continue;
+        any = true;
+        if(!f) continue;
+        var day = yfLocalDate(new Date(t)), key = f.id + '|' + day + '|' + pi;
+        var g = groups[key] || (groups[key] = {field: f, date: day, prod: pi, job: J.name, presc: J.presc, pts: [], ha: 0, qty: 0});
+        g.pts.push([lat, lon, r]); g.ha += dHa; g.qty += r * dHa;
+      }
+      if(any && !f) outside++;
+      if(f) lastField = f;
+    }
+  });
+  var res = [];
+  Object.keys(groups).forEach(function(key){
+    var g = groups[key]; if(g.pts.length < 30) return;
+    var bb = g.field._bb, lat0 = bb[0], lon0 = bb[1], mlat = 111320, mlon = 111320 * Math.cos(lat0 * Math.PI / 180);
+    var nx = Math.max(1, Math.ceil((bb[3] - bb[1]) * mlon / STEP)), ny = Math.max(1, Math.ceil((bb[2] - bb[0]) * mlat / STEP));
+    var n = nx * ny, sum = new Float32Array(n), cnt = new Uint16Array(n), max = 0;
+    g.pts.forEach(function(q){
+      var cx = Math.floor((q[1] - lon0) * mlon / STEP), cy = Math.floor((q[0] - lat0) * mlat / STEP);
+      if(cx < 0 || cy < 0 || cx >= nx || cy >= ny) return;
+      sum[cy * nx + cx] += q[2]; if(cnt[cy * nx + cx] < 65535) cnt[cy * nx + cx]++;
+    });
+    for(var c = 0; c < n; c++) if(cnt[c]) max = Math.max(max, sum[c] / cnt[c]);
+    var scale = max > 254 ? max / 254 : 1, V = new Uint8Array(n).fill(255);
+    for(var c2 = 0; c2 < n; c2++) if(cnt[c2]) V[c2] = Math.min(254, Math.round(sum[c2] / cnt[c2] / scale));
+    var pp = profile[String(g.prod)] || {};
+    res.push({ fieldId: g.field.id, fieldName: g.field.name, date: g.date, product: pp.ProductName || ('Produit ' + (g.prod + 1)), unit: rcUnit(pp),
+      prodIndex: g.prod, job: g.job, prescription: g.presc || null, ha: g.ha, qty: g.qty, mean: g.ha > 0 ? g.qty / g.ha : null, nPts: g.pts.length,
+      grid: {lat0: lat0, lon0: lon0, step: STEP, nx: nx, ny: ny, v: yfB64(V), scale: scale} });
+  });
+  return {applications: res, outside: outside};
+}
+async function rcReadDir(h){
+  var dir = h, jobsDir = null;
+  try{ jobsDir = await dir.getDirectoryHandle('Jobs'); }
+  catch(e){ try{ dir = await h.getDirectoryHandle('RateController'); jobsDir = await dir.getDirectoryHandle('Jobs'); } catch(e2){ throw new Error("Dossier Jobs de RateController introuvable dans « " + h.name + " »"); } }
+  var jobs = [], profile = {}, best = 0;
+  for await (const [name, e] of jobsDir.entries()){
+    if(e.kind !== 'directory') continue;
+    var csv = null, jd = null;
+    try{ csv = await (await (await e.getFileHandle('RateData.csv')).getFile()).text(); }catch(_){}
+    if(!csv) continue;
+    try{ jd = JSON.parse(await (await (await e.getFileHandle('JobData.txt')).getFile()).text()); }catch(_){}
+    jobs.push({name: (jd && jd.Name) || name, presc: jd && jd.ActivePrescription, csv: csv});
+  }
+  try{
+    var pr = await dir.getDirectoryHandle('Profiles');
+    for await (const [n, e] of pr.entries()){
+      if(e.kind !== 'directory' || /^(Default|Example)$/i.test(n)) continue;
+      for await (const [fn, fe] of e.entries()){ if(!/\.rcs$/i.test(fn)) continue; var f = await fe.getFile(); if(f.lastModified > best){ best = f.lastModified; profile = rcParseProfile(await f.text()); } }
+    }
+  }catch(_){}
+  return {jobs: jobs, profile: profile};
+}
+async function rcReadZip(file){
+  if(!window.JSZip) await new Promise(function(ok, ko){ var s = document.createElement('script'); s.src = 'carto/lib/jszip.min.js'; s.onload = ok; s.onerror = function(){ ko(new Error('JSZip non chargé')); }; document.head.appendChild(s); });
+  var zip = await JSZip.loadAsync(file), jobs = [], profile = {}, best = 0, names = Object.keys(zip.files);
+  for(const n of names){
+    var m = n.match(/(^|\/)Jobs\/([^\/]+)\/RateData\.csv$/i); if(!m) continue;
+    var jd = null, jn = names.find(function(x){ return x === n.replace(/RateData\.csv$/i, 'JobData.txt'); });
+    if(jn){ try{ jd = JSON.parse(await zip.file(jn).async('string')); }catch(_){} }
+    jobs.push({name: (jd && jd.Name) || m[2], presc: jd && jd.ActivePrescription, csv: await zip.file(n).async('string')});
+  }
+  for(const n of names){ if(!/(^|\/)Profiles\/[^\/]+\/[^\/]+\.rcs$/i.test(n) || /\/(Default|Example)\//i.test(n)) continue; var d = zip.files[n].date ? +zip.files[n].date : 0; if(d >= best){ best = d; profile = rcParseProfile(await zip.file(n).async('string')); } }
+  return {jobs: jobs, profile: profile};
+}
+function rcMerge(r, label){
+  if(!Array.isArray(state.applications)) state.applications = [];
+  var added = 0, updated = 0;
+  r.applications.forEach(function(a){
+    var ex = state.applications.find(function(x){ return x.fieldId === a.fieldId && x.date === a.date && x.prodIndex === a.prodIndex; });
+    a.importedAt = new Date().toISOString();
+    if(ex){ a.id = ex.id; if(JSON.stringify(Object.assign({}, ex, {importedAt: null})) !== JSON.stringify(Object.assign({}, a, {importedAt: null}))){ Object.assign(ex, a); updated++; } }
+    else { a.id = uid(); state.applications.push(a); added++; }
+  });
+  if(added || updated) scheduleSave();
+  rcRender();
+  return {added: added, updated: updated, outside: r.outside, label: label};
+}
+function rcSetStatus(on, text){ document.getElementById('rcDot').className = 'conn-dot ' + (on ? 'on' : 'off'); document.getElementById('rcLabel').textContent = text; }
+async function rcRefresh(showToast){
+  if(!rcDirHandle){ toast("Lie d'abord le dossier RateController (Documents\\RateController)"); return; }
+  try{
+    rcSetStatus(true, 'Lecture des chantiers RateController…');
+    var d = await rcReadDir(rcDirHandle), r = rcMerge(rcBuild(d.jobs, d.profile, Object.values(state.fields)), rcDirHandle.name);
+    rcSetStatus(true, 'Dossier lié : ' + rcDirHandle.name + ' — lu à ' + new Date().toLocaleTimeString('fr-FR').slice(0, 5) + ' (' + d.jobs.length + ' chantier(s))');
+    if(showToast) toast(r.added + ' nouvelle(s) application(s), ' + r.updated + ' mise(s) à jour' + (r.outside ? ' — ' + r.outside + ' point(s) hors des champs' : ''));
+  }catch(e){ console.error(e); rcSetStatus(false, e.message || String(e)); if(showToast) toast(e.message || 'Erreur de lecture RateController'); }
+}
+async function rcPickDir(){
+  if(!fsApiSupported){ toast("Ce navigateur ne sait pas lier un dossier — utilise « Importer un ZIP »."); return; }
+  try{ var h = await window.showDirectoryPicker(); await idbSet('rcDir', h); rcDirHandle = h; await rcRefresh(true); }
+  catch(e){ if(e.name !== 'AbortError') console.error(e); }
+}
+async function rcTryRestoreDir(){
+  if(!fsApiSupported) return;
+  var h = await idbGet('rcDir'); if(!h) return;
+  try{
+    if(await h.queryPermission({mode: 'read'}) === 'granted'){ rcDirHandle = h; await rcRefresh(false); }
+    else {
+      rcSetStatus(false, 'Dossier « ' + h.name + ' » lié précédemment — clique pour reconnecter');
+      var btn = document.getElementById('btnRcPick'); btn.textContent = 'Reconnecter';
+      btn.onclick = async function(){ try{ if(await h.requestPermission({mode: 'read'}) === 'granted'){ rcDirHandle = h; btn.textContent = 'Lier le dossier RateController'; btn.onclick = rcPickDir; await rcRefresh(true); } }catch(e){ console.error(e); } };
+    }
+  }catch(e){ console.warn('Dossier RateController invalide', e); }
+}
+async function rcImportFiles(files){
+  try{
+    var jobs = [], profile = {};
+    for(const f of files){
+      if(/\.zip$/i.test(f.name)){ var z = await rcReadZip(f); jobs = jobs.concat(z.jobs); if(Object.keys(z.profile).length) profile = z.profile; }
+      else if(/\.csv$/i.test(f.name)) jobs.push({name: f.name, csv: await f.text()});
+    }
+    if(!jobs.length){ toast('Aucun RateData.csv trouvé'); return; }
+    var r = rcMerge(rcBuild(jobs, profile, Object.values(state.fields)), 'import');
+    toast(r.added + ' nouvelle(s) application(s), ' + r.updated + ' mise(s) à jour' + (r.outside ? ' — ' + r.outside + ' point(s) hors des champs' : ''));
+  }catch(e){ console.error(e); toast('Import RateController : ' + (e.message || e)); }
+}
+function rcRender(){
+  var el = document.getElementById('rcList'); if(!el) return;
+  var L = (state.applications || []).slice().sort(function(a, b){ return a.date < b.date ? 1 : a.date > b.date ? -1 : (a.fieldName || '').localeCompare(b.fieldName || ''); });
+  if(!L.length){ el.innerHTML = ''; return; }
+  el.innerHTML = '<div style="overflow-x:auto"><table class="ledger"><thead><tr><th>Date</th><th>Champ</th><th>Produit</th><th>ha</th><th>Dose moy.</th><th>Quantité</th><th>Carte</th><th></th></tr></thead><tbody>' + L.map(function(a){
+    var u = (a.unit || 'L/ha').split('/')[0];
+    return '<tr><td>' + a.date.split('-').reverse().join('/') + '</td><td>' + escapeHtml(a.fieldName || '') + '</td><td>' + escapeHtml(a.product || '') + '</td><td>' + (a.ha || 0).toFixed(2) + '</td><td>' + (a.mean != null ? a.mean.toFixed(1) + ' ' + escapeHtml(a.unit || '') : '—') + '</td><td>' + Math.round(a.qty || 0) + ' ' + escapeHtml(u) + '</td><td>' + escapeHtml(a.prescription || '—') + '</td><td><button class="btn small" data-rc-del="' + a.id + '">✕</button></td></tr>';
+  }).join('') + '</tbody></table></div>';
+  el.querySelectorAll('[data-rc-del]').forEach(function(b){ b.onclick = function(){ if(!confirm('Retirer cette application ?')) return; state.applications = state.applications.filter(function(x){ return x.id !== b.dataset.rcDel; }); scheduleSave(); rcRender(); }; });
+}
+(function rcWire(){
+  document.getElementById('btnRcPick').onclick = rcPickDir;
+  document.getElementById('btnRcRefresh').addEventListener('click', function(){ rcRefresh(true); });
+  document.getElementById('btnRcImport').addEventListener('click', function(){ document.getElementById('rcFileInput').click(); });
+  document.getElementById('rcFileInput').addEventListener('change', function(e){ if(e.target.files.length) rcImportFiles(Array.from(e.target.files)); e.target.value = ''; });
+  rcRender();
+})();
+
 /* ---------- branchements ---------- */
 (function yfWire(){
   document.getElementById('btnYfPick').onclick = yfPickDir;
@@ -3563,6 +3757,7 @@ function yfPdf(){
   await tryRestoreDirHandle();
   await tryRestoreLogsDirHandle();
   await yfTryRestoreDir();
+  try{ await rcTryRestoreDir(); }catch(e){ console.warn(e); }
   boxRecomputeStats();
   boxStartAuto();
 })();
