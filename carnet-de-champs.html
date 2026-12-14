@@ -3579,7 +3579,7 @@ function rcUnit(p){
   return u + (cov === '1' ? '/ha' : cov === '0' ? '/ac' : cov === '2' ? '/min' : '/ha');
 }
 function rcBuild(jobs, profile, fields){
-  var STEP = 10, fs = yfPrepFields(fields), groups = {}, outside = 0, lastField = null;
+  var STEP = 5, fs = yfPrepFields(fields), groups = {}, outside = 0, lastField = null;   // 5 m : un peu moins de 2 largeurs de rampe
   jobs.forEach(function(J){
     var lines = J.csv.split(/\r?\n/), head = (lines[0] || '').split(',');
     var iT = head.indexOf('Timestamp'), iLa = head.indexOf('Latitude'), iLo = head.indexOf('Longitude'), iW = head.indexOf('WidthMeters');
@@ -3620,8 +3620,9 @@ function rcBuild(jobs, profile, fields){
       if(cx < 0 || cy < 0 || cx >= nx || cy >= ny) return;
       sum[cy * nx + cx] += q[2]; if(cnt[cy * nx + cx] < 65535) cnt[cy * nx + cx]++;
     });
-    for(var c = 0; c < n; c++) if(cnt[c]) max = Math.max(max, sum[c] / cnt[c]);
-    var scale = max > 254 ? max / 254 : 1, V = new Uint8Array(n).fill(255);
+    var mv = []; for(var c = 0; c < n; c++) if(cnt[c]) mv.push(sum[c] / cnt[c]);
+    mv.sort(function(a, b){ return a - b; }); max = mv.length ? mv[Math.min(mv.length - 1, Math.floor(mv.length * 0.995))] * 1.1 : 0;   // pics de démarrage écartés : précision fine sur la plage utile
+    var scale = max > 0 ? max / 254 : 1, V = new Uint8Array(n).fill(255);   // toute la plage sur 254 niveaux (≈0,2 L/ha à 50 L/ha)
     for(var c2 = 0; c2 < n; c2++) if(cnt[c2]) V[c2] = Math.min(254, Math.round(sum[c2] / cnt[c2] / scale));
     var pp = profile[String(g.prod)] || {};
     res.push({ fieldId: g.field.id, fieldName: g.field.name, date: g.date, product: pp.ProductName || ('Produit ' + (g.prod + 1)), unit: rcUnit(pp),

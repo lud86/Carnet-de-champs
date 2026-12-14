@@ -2148,7 +2148,7 @@ function layersOfField() {
   }
   // applications réelles (RateController, lues par le Carnet sur la tablette)
   const fa = S.field && S.field.carnetId && CARNET.data ? (CARNET.data.applications || []).filter(a => a.fieldId === S.field.carnetId && a.grid && a.grid.v) : [];
-  for (const a of fa.sort((p, q) => String(q.date).localeCompare(String(p.date)))) L.push(lazyL({ id: 'ap:' + a.id, label: `Dose appliquée ${a.product || ''} ${frDate(a.date)} (${a.unit || 'L/ha'})`, short: `Dose appliquée ${a.product || ''} (${a.unit || 'L/ha'})`, app: a, kind: 'bio', d: 0 }, () => carnetGrid(a, S.g, S.mask)));
+  for (const a of fa.sort((p, q) => String(q.date).localeCompare(String(p.date)))) L.push(lazyL({ id: 'ap:' + a.id, label: `Dose appliquée ${a.product || ''} ${frDate(a.date)} (${a.unit || 'L/ha'})`, short: `Dose appliquée ${a.product || ''} (${a.unit || 'L/ha'})`, app: a, kind: 'bio', d: 1 }, () => carnetGrid(a, S.g, S.mask)));
   for (const m of S.fsmaps.filter(x => S.field && x.fieldId === S.field.id)) L.push({ id: 'fs:' + m.k, label: `Carte Farmstar fin montaison ${m.camp} (kg N/ha)`, grid: m.grid, kind: 'bio', d: 0, inv: true });
   if (potYears().length >= 2) {
     const sel = S.zones && S.zones.pot ? new Set(S.zones.pot.years) : null, pc = memo(() => potCompute(sel));
@@ -2505,6 +2505,16 @@ function cmpLayers() {
 }
 function cmpColor(l) {
   if (l.kind === 'zones') { const m = new Map(l.defs.map(d => [d.id, d.color])); return { fn: v => m.get(v) || [190, 190, 190], lo: 0, hi: 0 }; }
+  if (l.app) {
+    // dose appliquée : valeurs très resserrées autour de la consigne → couleurs par rang (égalisation), sans les passages à vide
+    const v = []; for (let k = 0; k < l.grid.length; k++) if (Number.isFinite(l.grid[k]) && S.mask[k]) v.push(l.grid[k]);
+    v.sort((a, b) => a - b); const med = v[v.length >> 1] || 0, w = v.filter(x => x >= med * 0.5);
+    if (w.length > 10) {
+      const lo = C.quantile(w, 0.02), hi = C.quantile(w, 0.98), n = w.length;
+      const rank = x => { let a = 0, b = n; while (a < b) { const m = (a + b) >> 1; if (w[m] < x) a = m + 1; else b = m; } return a / n; };
+      return { fn: x => C.relColor(x < lo ? 0 : x > hi ? 1 : rank(x)), lo, hi };
+    }
+  }
   const d = C.describe(l.grid), lo = d.p5, hi = d.p95 > d.p5 ? d.p95 : d.p5 + 1e-6, inv = l.inv || l.kind === 'rx';
   return { fn: v => C.relColor(inv ? 1 - (v - lo) / (hi - lo) : (v - lo) / (hi - lo)), lo, hi };
 }
