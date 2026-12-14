@@ -285,7 +285,7 @@
       <button class="tab-btn" data-view="types">Types d'intervention</button>
       <button class="tab-btn" data-view="temps">Temps passé</button>
       <button class="tab-btn" data-view="recoltes">Récoltes <span class="count" id="countHarv"></span></button>
-      <a class="tab-btn" href="carto/" title="Satellite, rendement, zones et modulation">Carto Plaine ↗</a>
+      <a class="tab-btn" id="cartoLink" href="carto/" title="Satellite, rendement, zones et modulation">Carto Plaine ↗</a>
       <button class="tab-btn" data-view="donnees">Données &amp; export</button>
     </nav>
 
@@ -3653,7 +3653,7 @@ async function rcReadDir(h){
   return {jobs: jobs, profile: profile};
 }
 async function rcReadZip(file){
-  if(!window.JSZip) await new Promise(function(ok, ko){ var s = document.createElement('script'); s.src = 'carto/lib/jszip.min.js'; s.onload = ok; s.onerror = function(){ ko(new Error('JSZip non chargé')); }; document.head.appendChild(s); });
+  if(!window.JSZip) await new Promise(function(ok, ko){ var s = document.createElement('script'); s.src = CARTO_BASE + 'lib/jszip.min.js'; s.onload = ok; s.onerror = function(){ ko(new Error('JSZip non chargé')); }; document.head.appendChild(s); });
   var zip = await JSZip.loadAsync(file), jobs = [], profile = {}, best = 0, names = Object.keys(zip.files);
   for(const n of names){
     var m = n.match(/(^|\/)Jobs\/([^\/]+)\/RateData\.csv$/i); if(!m) continue;
@@ -3734,6 +3734,10 @@ function rcRender(){
   rcRender();
 })();
 
+/* Carto Plaine n'existe qu'en ligne : depuis la copie locale de la tablette (localhost, fichier), on ouvre la version en ligne */
+var CARTO_ONLINE = 'https://lud86.github.io/Carnet-de-champs/carto/';
+var CARTO_BASE = /\.github\.io$/.test(location.hostname) ? 'carto/' : CARTO_ONLINE;
+(function(){ var a = document.getElementById('cartoLink'); if(a && CARTO_BASE !== 'carto/'){ a.href = CARTO_ONLINE; a.target = '_blank'; a.rel = 'noopener'; } })();
 /* ---------- branchements ---------- */
 (function yfWire(){
   document.getElementById('btnYfPick').onclick = yfPickDir;
