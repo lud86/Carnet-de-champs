@@ -3294,6 +3294,33 @@ async function rematchRefs() {
   } catch (e) { console.warn(e); }
 }
 window.CartoPlaine = { S, DB, selectField, showZones, map, CMP };
+// ---------- Volet latéral redimensionnable (glisser la barre ; bouton ‹ › pour le masquer) ----------
+(function () {
+  const wrap = document.querySelector('.wrap'), sp = $('splitter'), btn = $('splitBtn'), mob = () => window.innerWidth <= 760;
+  const lsg = k => { try { return localStorage.getItem(k); } catch (e) { return null; } }, lss = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
+  let W = +lsg('cp-panel-w') || 400, H = +lsg('cp-panel-h') || 0, hidden = lsg('cp-panel-hidden') === '1';
+  const apply = () => {
+    wrap.style.setProperty('--panel-w', (hidden ? 0 : W) + 'px');
+    if (H) wrap.style.setProperty('--panel-h', H + 'px'); else wrap.style.removeProperty('--panel-h');
+    $('panel').style.visibility = hidden && !mob() ? 'hidden' : '';
+    btn.textContent = hidden ? '›' : '‹';
+    requestAnimationFrame(() => { try { map.resize(); } catch (e) {} });
+  };
+  apply();
+  sp.addEventListener('pointerdown', e => {
+    e.preventDefault(); sp.setPointerCapture(e.pointerId); sp.classList.add('drag');
+    const move = ev => {
+      if (mob()) { H = Math.max(120, Math.min(window.innerHeight - 160, window.innerHeight - ev.clientY)); }
+      else { hidden = false; W = Math.max(260, Math.min(window.innerWidth - 300, ev.clientX)); }
+      apply();
+    };
+    const up = () => { sp.classList.remove('drag'); sp.removeEventListener('pointermove', move); sp.removeEventListener('pointerup', up); lss('cp-panel-w', W); lss('cp-panel-h', H); lss('cp-panel-hidden', hidden ? '1' : '0'); };
+    sp.addEventListener('pointermove', move); sp.addEventListener('pointerup', up);
+  });
+  sp.addEventListener('dblclick', () => { W = 400; H = 0; hidden = false; apply(); lss('cp-panel-w', W); lss('cp-panel-h', 0); lss('cp-panel-hidden', '0'); });
+  btn.onclick = () => { hidden = !hidden; apply(); lss('cp-panel-hidden', hidden ? '1' : '0'); };
+  window.addEventListener('resize', apply);
+})();
 // mise à jour automatique : si une nouvelle version de l'appli est en ligne, on synchronise puis on recharge
 (function () {
   const mine = ((document.querySelector('script[src*="app.js?v="]') || {}).src || '').split('v=')[1];

@@ -19,9 +19,13 @@ body{background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-syste
 header{display:flex;gap:10px;align-items:center;padding:8px 12px;border-bottom:1px solid var(--line);background:var(--bg);flex-wrap:wrap}
 header h1{font-size:18px;margin:0;color:var(--green);letter-spacing:-.01em;white-space:nowrap}
 header select{flex:1 1 200px;max-width:420px}
-.wrap{display:grid;grid-template-columns:400px minmax(0,1fr);grid-template-rows:minmax(0,1fr);min-height:0}
+.wrap{display:grid;grid-template-columns:var(--panel-w,400px) minmax(0,1fr);grid-template-rows:minmax(0,1fr);min-height:0}
 #panel{background:var(--panel);border-right:1px solid var(--line);overflow:auto;min-height:0}
 #mapbox{position:relative;min-height:0}
+#splitter{position:absolute;z-index:6;top:0;bottom:0;left:-6px;width:12px;cursor:col-resize;touch-action:none}
+#splitter::before{content:"";position:absolute;left:4px;top:50%;width:4px;height:44px;transform:translateY(-50%);border-radius:3px;background:var(--line)}
+#splitter:hover::before,#splitter.drag::before{background:var(--green)}
+#splitBtn{position:absolute;z-index:7;top:96px;left:0;width:22px;height:40px;border:1px solid var(--line);border-left:0;border-radius:0 8px 8px 0;background:var(--bg);color:var(--ink);cursor:pointer;font-size:14px;padding:0}
 #map{position:absolute;inset:0}
 nav.tabs{display:flex;position:sticky;top:0;background:var(--panel);border-bottom:1px solid var(--line);z-index:2;overflow-x:auto}
 nav.tabs button{flex:1 0 auto;border:0;background:none;padding:12px 7px;font:600 14px system-ui;color:var(--mute);border-bottom:3px solid transparent;min-height:44px;cursor:pointer}
@@ -71,7 +75,8 @@ th{font-weight:600;color:var(--mute)}
 #basemap button{border:0;background:none;padding:6px 10px;font-size:13px;color:var(--mute);cursor:pointer;min-height:34px}#basemap button.on{background:var(--green);color:light-dark(#fff,#0f1a13)}
 .chk{display:flex;align-items:center;gap:8px;margin:6px 0;color:var(--ink);font-size:14px}.chk input{width:20px;height:20px}
 @media(max-width:760px){
- .wrap{grid-template-columns:1fr;grid-template-rows:minmax(0,1fr) minmax(0,52vh)}
+ .wrap{grid-template-columns:1fr;grid-template-rows:minmax(0,1fr) minmax(0,var(--panel-h,52vh))}
+ #splitter{left:0;right:0;top:auto;bottom:-7px;width:auto;height:14px;cursor:row-resize}#splitter::before{left:50%;top:5px;width:44px;height:4px;transform:translateX(-50%)}#splitBtn{display:none}
  #mapbox{order:1}#panel{order:2;border-right:0;border-top:1px solid var(--line)}
  header h1{font-size:16px}
  nav.tabs button{padding:10px 6px;font-size:13px}
@@ -343,7 +348,7 @@ th{font-weight:600;color:var(--mute)}
           </div>
           <div class="scroll" id="sampleList"></div>
         </div>
-        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-14-2</p>
+        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-15-1</p>
       </div>
     </section>
 
@@ -485,6 +490,8 @@ th{font-weight:600;color:var(--mute)}
     </section>
   </aside>
   <div id="mapbox">
+    <div id="splitter" title="Glisser pour agrandir ou réduire le volet" role="separator" aria-orientation="vertical"></div>
+    <button id="splitBtn" title="Masquer ou afficher le volet">‹</button>
     <div id="map"></div>
     <div id="basemap"><button data-b="ortho" class="on">Photo</button><button data-b="osm">Plan</button></div>
     <div id="viewopts"><label for="optCell">Résolution</label><select id="optCell"><option value="1">1 m</option><option value="2">2 m</option><option value="3">3 m</option><option value="5">5 m</option><option value="10">10 m</option></select>
@@ -505,7 +512,7 @@ th{font-weight:600;color:var(--mute)}
 <script src="lib/proj4.js"></script>
 <script src="lib/shp.min.js"></script>
 <script src="lib/jszip.min.js"></script>
-<script src="core.js?v=2026-12-14-2"></script>
-<script src="app.js?v=2026-12-14-2"></script>
+<script src="core.js?v=2026-12-15-1"></script>
+<script src="app.js?v=2026-12-15-1"></script>
 </body>
 </html>
