@@ -139,9 +139,18 @@ function onMapClick(e) {
 // Affiche une grille de valeurs sur la parcelle
 // Affiche une grille de valeurs sur la parcelle : rendu suréchantillonné, lissé (bilinéaire) pour les valeurs continues,
 // net pour les classes, et découpé exactement sur le contour de la parcelle (bords anticrénelés).
+// échelle choisie à la main pour une carte (par titre de légende) : on recale la rampe de couleurs sur [min, max]
+S.scaleOv = {}; try { S.scaleOv = JSON.parse(localStorage.getItem('cp-scale') || '{}'); } catch (e) {}
+const scaleKey = t => String(t || '').replace(/\d{2}\/\d{2}\/\d{4}/g, '').replace(/\s+/g, ' ').trim();
+function rescale(fn, lo, hi, ov) { return v => fn(lo + (v - ov.min) / ((ov.max - ov.min) || 1e-9) * (hi - lo)); }
 function showGrid(values, colorFn, legend, opt) {
   opt = opt || {};
-  S.redraw = () => showGrid(values, colorFn, legend, opt);
+  const fn0 = colorFn, lg0 = legend; S.redraw = () => showGrid(values, fn0, lg0, opt);
+  const ov = legend && !legend.classes && S.scaleOv[scaleKey(legend.title)];
+  if (ov && Number.isFinite(ov.min) && Number.isFinite(ov.max) && ov.max !== ov.min) {
+    const fn2 = rescale(legend.fn || colorFn, legend.min, legend.max, ov);
+    colorFn = fn2; legend = Object.assign({}, legend, { fn: fn2, min: ov.min, max: ov.max, auto: [legend.min, legend.max] });
+  }
   const g = opt.grid || S.g, smooth = (!legend || !legend.classes) && opt.smooth !== false && S.view.smooth;
   const f = Math.max(1, Math.min(8, Math.floor(1600 / Math.max(g.nx, g.ny))));
   const W = g.nx * f, H = g.ny * f;
@@ -229,7 +238,21 @@ function setLegend(l) {
     el.innerHTML = `<b>${esc(l.title)}</b>` + l.classes.map(c => `<div class="cls"><span class="sw" style="background:rgb(${c.color})"></span>${esc(c.label)}</div>`).join('');
   } else {
     const stops = Array.from({ length: 11 }, (_, i) => { const c = l.fn(l.min + (l.max - l.min) * i / 10); return `rgb(${c}) ${i * 10}%`; }).join(',');
-    el.innerHTML = `<b>${esc(l.title)}</b><div class="ramp" style="background:linear-gradient(90deg,${stops})"></div><div class="ends"><span>${fmt(l.min, l.d ?? 2)}</span><span>${fmt(l.max, l.d ?? 2)}</span></div>`;
+    const st = (l.d ?? 2) >= 2 ? 0.01 : (l.d ?? 2) === 1 ? 0.1 : 1;
+    el.innerHTML = `<b>${esc(l.title)}</b><div class="ramp" style="background:linear-gradient(90deg,${stops})"></div><div class="ends"><span>${fmt(l.min, l.d ?? 2)}</span><span>${fmt(l.max, l.d ?? 2)}</span></div>
+      <details class="scl"${S.sclOpen ? ' open' : ''}><summary>Échelle${l.auto ? ' (modifiée)' : ''}</summary>
+        <div class="sclrow"><input type="number" id="sclMin" step="${st}" value="${+l.min.toFixed(l.d ?? 2)}" aria-label="Minimum"><span>à</span><input type="number" id="sclMax" step="${st}" value="${+l.max.toFixed(l.d ?? 2)}" aria-label="Maximum"><button class="btn small" id="sclOk">OK</button></div>
+        <div class="sclrow"><button class="btn small ghost" data-scl="in" title="Plus de contraste">Resserrer</button><button class="btn small ghost" data-scl="out" title="Moins de contraste">Élargir</button><button class="btn small ghost" data-scl="auto">Auto</button></div>
+      </details>`;
+    const key = scaleKey(l.title), save = ov => { if (ov) S.scaleOv[key] = ov; else delete S.scaleOv[key]; try { localStorage.setItem('cp-scale', JSON.stringify(S.scaleOv)); } catch (e) {} if (S.redraw) S.redraw(); };
+    el.querySelector('details').ontoggle = e => { S.sclOpen = e.target.open; };
+    const apply = () => { const a = parseFloat($('sclMin').value), b = parseFloat($('sclMax').value); if (Number.isFinite(a) && Number.isFinite(b) && b > a) save({ min: a, max: b }); };
+    ['sclMin', 'sclMax'].forEach(id => $(id).onkeydown = e => { if (e.key === 'Enter') apply(); });
+    $('sclOk').onclick = apply;
+    el.querySelectorAll('[data-scl]').forEach(b => b.onclick = () => {
+      const m = (l.min + l.max) / 2, h = (l.max - l.min) / 2;
+      if (b.dataset.scl === 'auto') save(null); else { const k = b.dataset.scl === 'in' ? 0.75 : 1.33; save({ min: m - h * k, max: m + h * k }); }
+    });
   }
 }
 
@@ -2526,6 +2549,10 @@ function cmpLayers() {
   return L;
 }
 function cmpColor(l) {
+  const c = cmpColor0(l), ov = l.kind !== 'zones' && S.scaleOv[scaleKey(l.label)];
+  return ov && ov.max > ov.min ? { fn: rescale(c.fn, c.lo, c.hi, ov), lo: ov.min, hi: ov.max } : c;
+}
+function cmpColor0(l) {
   if (l.kind === 'zones') { const m = new Map(l.defs.map(d => [d.id, d.color])); return { fn: v => m.get(v) || [190, 190, 190], lo: 0, hi: 0 }; }
   if (l.app) {
     // dose appliquée : valeurs très resserrées autour de la consigne → couleurs par rang (égalisation), sans les passages à vide
