@@ -2071,7 +2071,7 @@ function showYield(y) {
   const d = C.describe(key === 'yield' ? y.grid : base);
   const lo = key === 'yield' ? d.p5 : d.p5, hi = d.p95 > lo ? d.p95 : lo + 1;
   const fn = key === 'yield' || key === 'wet' ? v => C.relColor((v - lo) / (hi - lo)) : key === 'alt' ? v => C.terrainColor((v - lo) / (hi - lo)) : v => C.seqColor((v - lo) / (hi - lo));
-  S.shown = { kind: 'yield', id: y.id, key };
+  S.shown = { kind: 'yield', id: y.id, key, lid: 'y:' + y.id + (key === 'yield' ? '' : '|' + key) };
   showGrid(vals, fn, { title: `${info.label} · ${yieldLabel(y).replace(/^Rendement /, '')}${info.unit ? ` (${info.unit})` : ''}`, fn, min: lo, max: hi, d: info.d }, fine ? { grid: fine.g } : {});
   renderYields();
 }
@@ -2084,7 +2084,29 @@ function renderYieldVars() {
   $('yieldVar').value = S.shown.key || 'yield';
 }
 $('yieldVar').onchange = () => { S.yvar = $('yieldVar').value; const y = S.yields.find(x => x.id === S.shown.id); if (y) showYield(y); };
+// onglet Cartes : toutes les cartes de la parcelle sauf les images satellite, rangées par rubrique
+function showLayerMain(l) {
+  if (l.id.startsWith('y:')) { const [yid, key] = l.id.slice(2).split('|'); const y = S.yields.find(x => x.id === yid || l.id.startsWith('y:' + x.id)); if (y) { S.yvar = key || 'yield'; showYield(y); S.shown.lid = l.id; renderMapList(); return; } }
+  if (l.kind === 'zones') { showZones(); S.shown = { kind: 'layer', lid: l.id }; renderMapList(); return; }
+  const { fn, lo, hi } = cmpColor(l);
+  S.shown = { kind: 'layer', lid: l.id };
+  showGrid(l.grid, fn, { title: l.label, fn, min: lo, max: hi, d: l.d });
+  renderMapList();
+}
+function renderMapList() {
+  const el = $('mapList'); if (!el) return;
+  if (!S.field) { el.innerHTML = '<div class="empty">Sélectionnez une parcelle.</div>'; return; }
+  const L = layersOfField().filter(l => !/^(s|p):/.test(l.id)); S.mapL = L;
+  if (!L.length) { el.innerHTML = '<div class="empty">Pas encore de carte : importez un rendement ou calculez une biomasse.</div>'; return; }
+  const G = new Map(); for (const l of L) { const [g, t] = layerGroup(l); if (!G.has(g)) G.set(g, []); G.get(g).push([l, t]); }
+  const cur = S.shown && S.shown.lid;
+  S.mapOpen = S.mapOpen || {};
+  el.innerHTML = [...G].map(([g, items], i) => `<details class="mgrp" data-g="${esc(g)}"${S.mapOpen[g] ?? (i === 0 || items.some(([l]) => l.id === cur)) ? ' open' : ''}><summary>${esc(g)} <small style="font-weight:400;color:var(--mute)">· ${items.length}</small></summary>${items.map(([l, t]) => `<div class="item${l.id === cur ? ' on' : ''}" data-lid="${esc(l.id)}"><div class="grow">${esc(t)}</div></div>`).join('')}</details>`).join('');
+}
+$('mapList').addEventListener('toggle', e => { const d = e.target.closest('.mgrp'); if (d) S.mapOpen[d.dataset.g] = d.open; }, true);
+$('mapList').onclick = e => { const it = e.target.closest('[data-lid]'); if (!it) return; const l = (S.mapL || []).find(x => x.id === it.dataset.lid); if (l) showLayerMain(l); };
 function renderYields() {
+  renderMapList();
   renderYieldVars();
   $('yieldList').innerHTML = !S.field ? '<div class="empty">Sélectionnez une parcelle pour voir ses cartes.</div>'
     : S.yields.length ? S.yields.map(y => { const r = y.reasons || {}; return `<div class="item ${S.shown && S.shown.id === y.id ? 'on' : ''}" data-id="${esc(y.id)}"><div class="grow"><b>${esc(yieldLabel(y))}</b><small>${y.carnet ? `${fmt(y.mean, 2)} t/ha · ${fmt(y.tonnes, 1)} t sur ${fmt(y.ha, 2)} ha${Number.isFinite(y.moist) ? ` · ${fmt(y.moist, 1)} % hum.` : ''} · YieldFlo, via le Carnet` : `${fmt(y.mean, 2)} t/ha${y.normalized ? ` aux normes (${y.hstd} %)` : ''}${Number.isFinite(y.moist) && y.source === 'ADAPT' ? ` · ${fmt(y.moist, 1)} % hum. récolte` : ''}${y.srcField ? ` · console : ${esc(y.srcField)}` : ''} · ${y.nKept.toLocaleString('fr-FR')} / ${y.nRaw.toLocaleString('fr-FR')} points gardés · retirés : ${r.nul || 0} nuls, ${(r.vitesse || 0) + (r.virage || 0)} arrêts/virages, ${(r.aberrant || 0) + (r.local || 0)} aberrants`}</small></div>${y.carnet ? '' : '<button class="btn small danger" data-act="del">✕</button>'}</div>`; }).join('')

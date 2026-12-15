@@ -25,6 +25,7 @@ header select{flex:1 1 200px;max-width:420px}
 #splitter{position:absolute;z-index:6;top:0;bottom:0;left:-6px;width:12px;cursor:col-resize;touch-action:none}
 #splitter::before{content:"";position:absolute;left:4px;top:50%;width:4px;height:44px;transform:translateY(-50%);border-radius:3px;background:var(--line)}
 #splitter:hover::before,#splitter.drag::before{background:var(--green)}
+.mgrp{border:1px solid var(--line);border-radius:8px;margin:6px 0;background:var(--bg)}.mgrp>summary{padding:8px 10px;cursor:pointer;font-weight:600;color:var(--ink)}.mgrp .item{margin:0 6px 6px}
 #splitBtn{position:absolute;z-index:7;top:96px;left:0;width:22px;height:40px;border:1px solid var(--line);border-left:0;border-radius:0 8px 8px 0;background:var(--bg);color:var(--ink);cursor:pointer;font-size:14px;padding:0}
 #map{position:absolute;inset:0}
 nav.tabs{display:flex;position:sticky;top:0;background:var(--panel);border-bottom:1px solid var(--line);z-index:2;overflow-x:auto}
@@ -135,7 +136,7 @@ th{font-weight:600;color:var(--mute)}
       <button data-tab="parcelles" class="on">Parcelles</button>
       <button data-tab="satellite">Satellite</button>
       <button data-tab="biomasse">Biomasse</button>
-      <button data-tab="rendement">Rendement</button>
+      <button data-tab="rendement">Cartes</button>
       <button data-tab="zones">Zones</button>
       <button data-tab="modulation">Modulation</button>
       <button data-tab="reglages">Réglages</button>
@@ -348,16 +349,19 @@ th{font-weight:600;color:var(--mute)}
           </div>
           <div class="scroll" id="sampleList"></div>
         </div>
-        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-15-1</p>
+        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-15-2</p>
       </div>
     </section>
 
     <section class="tab" id="tab-rendement">
+      <h2>Cartes de la parcelle</h2>
+      <p class="hint">Toutes les cartes de la parcelle (hors images satellite) : récoltes et leurs couches, biomasses, applications, Farmstar, potentiel, zones et modulation. Touchez une carte pour l'afficher.</p>
+      <div id="mapList"></div>
       <h2>Importer une carte de rendement</h2>
       <p class="hint">Dossier .cn1 de la console Case IH / New Holland zippé, ou fichier .jddm (export ADAPT) : toutes les parcelles et saisons d'un coup ; shapefile zippé, CSV YieldFlo ou GeoJSON. Les données sont nettoyées (zéros, arrêts, demi-tours, valeurs aberrantes, écarts aux voisins) puis cartographiées à partir des points, à la résolution choisie en haut à droite de la carte (1 à 10 m) ; les calculs (zones, comparaisons) restent sur la grille de 10 m. Pour chaque récolte, choisissez la donnée affichée : rendement, humidité, vitesse, relief, largeur de coupe…</p>
       <span class="btn file">Choisir le fichier<input type="file" id="inYield" accept=".jddm,.zip,.csv,.txt,.geojson,.json"></span>
       <div id="yieldForm"></div>
-      <h2>Cartes de la parcelle</h2>
+      <h2>Récoltes importées</h2>
       <div id="yieldVarBox" hidden><label for="yieldVar">Donnée affichée</label><select id="yieldVar"></select></div>
       <div class="list" id="yieldList"></div>
     </section>
@@ -512,7 +516,7 @@ th{font-weight:600;color:var(--mute)}
 <script src="lib/proj4.js"></script>
 <script src="lib/shp.min.js"></script>
 <script src="lib/jszip.min.js"></script>
-<script src="core.js?v=2026-12-15-1"></script>
-<script src="app.js?v=2026-12-15-1"></script>
+<script src="core.js?v=2026-12-15-2"></script>
+<script src="app.js?v=2026-12-15-2"></script>
 </body>
 </html>
