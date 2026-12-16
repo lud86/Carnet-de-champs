@@ -3413,7 +3413,9 @@ function irrPlan(G, ax, d, W, F, R) {
     const RR = G.RM.map(r => r.map(rot));
     let ymin = 1e9, ymax = -1e9; for (const q of RR[0]) { ymin = Math.min(ymin, q[1]); ymax = Math.max(ymax, q[1]); }
     let first, last;
-    if (ax.edge) { const ye = (rot(ax.edge[0])[1] + rot(ax.edge[1])[1]) / 2; if (ye - ymin <= ymax - ye) { first = ye + d; last = ymax - d; } else { first = ye - d; last = ymin + d; } }
+    const ye = ax.edge ? (rot(ax.edge[0])[1] + rot(ax.edge[1])[1]) / 2 : null;
+    if (ax.edge && Math.min(ye - ymin, ymax - ye) <= W / 2) { if (ye - ymin <= ymax - ye) { first = ye + d; last = ymax - d; } else { first = ye - d; last = ymin + d; } }
+    else if (ax.edge) { first = ymin + d; last = ymax - d; } // bordure au milieu de la parcelle (forme en L…) : passages sur toute la largeur
     else { first = ymin + d; last = ymax - d; }
     const span = last - first; n = Math.abs(span) < 1 || Math.sign(span) !== Math.sign(last - first) ? 1 : Math.ceil(Math.abs(span) / W - 1e-6) + 1;
     const ys = n === 1 ? [(ymin + ymax) / 2 > Math.min(first, last) && (ymin + ymax) / 2 < Math.max(first, last) ? (first + last) / 2 : (ymin + ymax) / 2] : Array.from({ length: n }, (_, i) => first + span * i / (n - 1));
@@ -3497,17 +3499,18 @@ function sprPlan(G, ax, o, F) {
   if (ax.ref) {
     ax.side = ax.side || curveSide(G, ax);
     const [lo, hi] = curveRange(G, ax, 0); if (!(hi > lo)) return null;
-    const base = Math.max(lo, Math.min(0, hi)); span = hi - base; n = Math.max(1, Math.ceil(span / W - 0.02));
-    segs = curveLanes(K, ax, Array.from({ length: n }, (_, i) => base + W / 2 + i * W), Hd, 10).map(l => { const P = l.pts, k = P.length; return { pts: P, ob: (tilt(P[1], P[0]) > Math.PI / 6 ? 1 : 0) + (tilt(P[k - 2], P[k - 1]) > Math.PI / 6 ? 1 : 0) }; });
+    const k0 = Math.ceil((lo - W / 2) / W - 0.49), k1 = Math.floor((hi - W / 2) / W + 0.49); span = hi - lo; n = Math.max(1, k1 - k0 + 1); // des deux côtés de la référence
+    segs = curveLanes(K, ax, Array.from({ length: n }, (_, i) => W / 2 + (k0 + i) * W), Hd, 10).map(l => { const P = l.pts, k = P.length; return { pts: P, ob: (tilt(P[1], P[0]) > Math.PI / 6 ? 1 : 0) + (tilt(P[k - 2], P[k - 1]) > Math.PI / 6 ? 1 : 0) }; });
   } else {
     const c = Math.cos(ax.ang), sn = Math.sin(ax.ang), rot = q => [q[0] * c + q[1] * sn, -q[0] * sn + q[1] * c], unrot = q => [q[0] * c - q[1] * sn, q[0] * sn + q[1] * c];
     const RR = G.RM.map(r => r.map(rot)), RC = K.RM.map(r => r.map(rot));
     let ymin = 1e9, ymax = -1e9; for (const q of RR[0]) { ymin = Math.min(ymin, q[1]); ymax = Math.max(ymax, q[1]); }
-    let y0 = ymin, dir = 1;
-    if (ax.edge) { const ye = (rot(ax.edge[0])[1] + rot(ax.edge[1])[1]) / 2; y0 = ye; dir = ye - ymin <= ymax - ye ? 1 : -1; }
-    const far = dir > 0 ? ymax : ymin; span = Math.abs(far - y0); n = Math.max(1, Math.ceil(span / W - 0.02));
-    for (let i = 0; i < n; i++) {
-      const y = y0 + dir * (W / 2 + i * W), xs = [];
+    // passages calés sur la bordure de référence (premier à W/2), des deux côtés si la parcelle déborde de part et d'autre
+    let y0 = ymin; if (ax.edge) y0 = (rot(ax.edge[0])[1] + rot(ax.edge[1])[1]) / 2;
+    const k0 = Math.ceil((ymin - y0 - W / 2) / W - 0.49), k1 = Math.floor((ymax - y0 - W / 2) / W + 0.49);
+    span = ymax - ymin; n = Math.max(1, k1 - k0 + 1);
+    for (let i = k0; i <= k1; i++) {
+      const y = y0 + W / 2 + i * W, xs = [];
       for (const r of RC) for (let k = 0; k < r.length - 1; k++) { const a = r[k], b = r[k + 1]; if ((a[1] <= y && b[1] > y) || (b[1] <= y && a[1] > y)) { const x = a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1]), t = Math.abs(Math.atan2(b[0] - a[0], b[1] - a[1])); xs.push([x, Math.min(t, Math.PI - t)]); } }
       xs.sort((p, q) => p[0] - q[0]);
       for (let k = 0; k + 1 < xs.length; k += 2) { const x0 = xs[k][0] + Hd, x1 = xs[k + 1][0] - Hd; if (x1 - x0 < 10) continue; segs.push({ pts: [unrot([x0, y]), unrot([x1, y])], ob: (xs[k][1] > Math.PI / 6 ? 1 : 0) + (xs[k + 1][1] > Math.PI / 6 ? 1 : 0) }); }
