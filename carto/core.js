@@ -161,6 +161,17 @@
     return polys;
   }
 
+  // Field.kml d'AgOpenGPS : seulement le dossier « Boundaries » (le fichier contient aussi lignes AB, drapeaux,
+  // chemins, surfaces travaillées… qu'il ne faut pas prendre pour le contour). Rien si le champ n'a pas de contour.
+  function parseAogKml(text) {
+    const re = /<Folder>[\s\S]*?<\/Folder>/gi; let m;
+    while ((m = re.exec(text))) {
+      const nm = /<name>\s*([^<]*?)\s*<\/name>/i.exec(m[0]);
+      if (nm && /^boundar/i.test(nm[1])) { const p = parseKml(m[0]); return p.filter(r => r[0].length >= 4); }
+    }
+    return [];
+  }
+
   // Sections.txt (couverture AOG) → polygones par bande de section
   function parseSectionsTxt(text, plane, maxStrips) {
     const L = lines(text).filter(s => s.length);
@@ -638,7 +649,7 @@
   const DRAWN = [[43, 108, 176], [142, 68, 173], [211, 84, 0], [22, 160, 133], [192, 57, 43], [44, 62, 80], [241, 196, 15]];
 
   const Core = {
-    mPerDegLat, mPerDegLon, LocalPlane, parseFieldTxt, parseBoundaryTxt, parseGuidance, parseElevationTxt, elevGrid, slopeGrid, parseKml, parseSectionsTxt, closeRing,
+    mPerDegLat, mPerDegLon, LocalPlane, parseFieldTxt, parseBoundaryTxt, parseAogKml, parseGuidance, parseElevationTxt, elevGrid, slopeGrid, parseKml, parseSectionsTxt, closeRing,
     pointInRing, pointInPolygon, bboxOf, polygonAreaHa, makeGrid, cellCenter, gridMask, cellOf, sampleToGrid,
     finite, quantile, describe, cccS2, kmeans1d, classify, majorityFilter, fillGaps, burnPolygon, zoneStats,
     guessYieldAttr, guessUnitFactor, parseCsv, cleanYield, idwToGrid, gridToRects, writeShapefile, isClockwise,

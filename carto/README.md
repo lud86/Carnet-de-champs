@@ -137,3 +137,5 @@ Onglet Modulation, en tête : « Carte » = toutes les cartes de la parcelle (re
 ## Renommer une parcelle
 
 Onglet Parcelles, liste « Toutes les parcelles », bouton « Renommer » : le nom change, l'identifiant (et donc cartes, biomasses, zones, modulation, analyses…) reste ; liste et menu se retrient par ordre alphabétique. Le nom choisi (`renamed`) n'est plus écrasé par un nouvel import (dossier AgOpenGPS ou Carnet) ; le lien avec le dossier AgOpenGPS garde l'ancien nom de dossier (`aogName`). Recherche sur le nom actuel.
+
+Import Field.kml (champ AgOpenGPS sans Boundary.txt) : seul le dossier « Boundaries » du KML est lu (le fichier contient aussi lignes AB, chemins, surfaces travaillées). Un champ importé avant avec un faux contour (source « AgOpenGPS (KML) ») et qui n'a pas de contour est retiré au réimport.

@@ -494,7 +494,7 @@ async function importEntries(entries) {
     byDir.get(dir)[name.toLowerCase()] = e;
   }
   const withCov = $('optCov').checked;
-  let n = 0, skipped = 0, k = 0, ng = 0, nh = 0, ne = 0;
+  let n = 0, skipped = 0, k = 0, ng = 0, nh = 0, ne = 0, nbad = 0;
   for (const [dir, files] of byDir) {
     k++; status(`Lecture des parcelles… ${k}/${byDir.size}`, k / byDir.size);
     const name = dir.split('/').pop() || 'Parcelle';
@@ -517,18 +517,23 @@ async function importEntries(entries) {
         }
       }
       if (!rings && files['field.kml']) {
-        const p = C.parseKml(await files['field.kml'].text());
+        const p = C.parseAogKml(await files['field.kml'].text()); // contour du dossier « Boundaries » seulement
         if (p.length) { rings = p[0]; source = 'AgOpenGPS (KML)'; }
       }
     } catch (err) { console.warn(dir, err); }
-    if (!rings) { if (files['field.txt']) skipped++; continue; }
+    if (!rings) {
+      if (files['field.txt']) skipped++;
+      // ancien import : un « contour » pris à tort dans Field.kml (ligne, chemin, surface travaillée) → retiré
+      const old = await DB.get('fields', slug(name)); if (old && old.source === 'AgOpenGPS (KML)') { await DB.del('fields', old.id); nbad++; }
+      continue;
+    }
     const fid = await saveField(name, rings, source, coverage, aogOrigin ? Object.assign({ aogOrigin }, guides ? { guides } : {}, headland ? { headland } : {}) : undefined); n++; if (guides) ng += guides.length; if (headland) nh++;
     if (elevPts) { const f = await DB.get('fields', fid), eg = f && C.elevGrid(elevPts, f.g, C.gridMask(f.g, f.rings));
       if (eg && eg.cover > 0.05) { await DB.put('meta', { k: 'elev|' + fid, fieldId: fid, grid: eg.grid, cover: eg.cover, n: elevPts.length, date: new Date().toISOString() }); ne++; } }
   }
   status('');
   await loadFields();
-  flash(`${n} parcelle(s) importée(s)${skipped ? `, ${skipped} sans contour ignorée(s)` : ''}${ng ? `, ${ng} ligne(s) de guidage AgOpenGPS` : ''}${nh ? `, ${nh} tournière(s)` : ''}${ne ? `, ${ne} carte(s) d'altitude` : ''}.`, 7000); await loadTrials(); aogShow(); if (S.field) await selectField(S.field.id, true);
+  flash(`${n} parcelle(s) importée(s)${skipped ? `, ${skipped} sans contour ignorée(s)` : ''}${ng ? `, ${ng} ligne(s) de guidage AgOpenGPS` : ''}${nh ? `, ${nh} tournière(s)` : ''}${ne ? `, ${ne} carte(s) d'altitude` : ''}${nbad ? `, ${nbad} faux contour(s) retiré(s)` : ''}.`, 9000); await loadTrials(); aogShow(); if (S.field) await selectField(S.field.id, true);
 }
 // renommer : le nom change, l'identifiant (et donc toutes les cartes, biomasses, zones…) reste ; la liste se retrie.
 // Un nom donné ici n'est plus écrasé par un nouvel import (AgOpenGPS ou Carnet) ; le lien avec le dossier AgOpenGPS
