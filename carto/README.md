@@ -107,3 +107,11 @@ Le Carnet (onglet Récoltes, tablette du tracteur) lie `Documents\RateController
 ## Lignes de guidage AgOpenGPS
 
 Lues à l'import du dossier Fields : `TrackLines.txt` (AOG 5.7 et plus : lignes AB et courbes), `ABLines.txt` et `CurveLines.txt` (anciennes versions), converties avec l'origine du champ (`Field.txt`, StartFix). Gardées dans la parcelle (`guides`, synchronisé). Bouton « Lignes AOG » sur la carte principale (toutes les parcelles) et dans Comparer / Tracés : lignes AB en rose continu, prolongées sur toute la parcelle ; courbes en rose pointillé ; lignes de bordure en violet ; lignes masquées dans AOG non affichées. Toucher une ligne donne son nom. Réglage gardé (localStorage `cp-aog`).
+
+## Relief et tournière d'AgOpenGPS
+
+À l'import du dossier Fields : `Elevation.txt` (points latitude, longitude, altitude enregistrés par AOG) → grille de la parcelle (moyenne par case, trous comblés, lissage léger), meta `elev|parcelle` ; couches « Altitude AgOpenGPS », « Relief relatif » (0 = médiane) et « Pente (%) », groupe « Relief (AgOpenGPS) » de l'onglet Cartes et de Comparer. `Headland.txt` (même format que Boundary.txt) → `headland` de la parcelle, ligne cyan avec les lignes AOG ; le pulvérisateur l'utilise (case « Tournière d'AgOpenGPS ») : passages arrêtés sur son bord intérieur, nombre de tours = largeur moyenne / largeur de rampe.
+
+## Modifier et réexporter vers AgOpenGPS
+
+Écran Tracés, bouton « AgOpenGPS » : lignes de guidage de la parcelle (renommer, masquer, décaler de n m à droite / à gauche du sens A → B, supprimer), « Nouvelle ligne AB » (deux points touchés sur la carte), « Ligne sur le 1er passage tracé » (proposition choisie du pulvérisateur ou de l'irrigation : ligne AB ou courbe), « Recréer la tournière » à n m du bord (tampon négatif Turf). Exports `TrackLines.txt` (format AOG 5.7+ : nom, cap, A, B, décalage, mode 2 AB / 4 courbe, visible, points « e,n,cap »), `Headland.txt` et `Boundary.txt`, dans le repère du champ (origine Field.txt, demandée si inconnue). À copier dans le dossier du champ, champ fermé dans AOG.

@@ -62,12 +62,12 @@
     if (t.tracks) {
       const L = lines(t.tracks).filter(s => s.length); let i = L[0] && L[0].startsWith('$') ? 1 : 0;
       while (i + 7 < L.length) {
-        const name = L[i], A = xy(L[i + 2]), B = xy(L[i + 3]), mode = parseInt(L[i + 5], 10), cnt = parseInt(L[i + 7], 10);
+        const name = L[i], A = xy(L[i + 2]), B = xy(L[i + 3]), mode = parseInt(L[i + 5], 10), cnt = parseInt(L[i + 7], 10), nudge = num(L[i + 4]) || 0;
         if (!A || !B || !isFinite(cnt) || cnt < 0) break;
         const pts = []; for (let k = 0; k < cnt; k++) { const q = xy(L[i + 8 + k]); if (q) pts.push(P(q[0], q[1])); }
         const vis = !/^false$/i.test(L[i + 6]);
-        if (mode === 2 || pts.length < 2) { if (Math.hypot(B[0] - A[0], B[1] - A[1]) > 0.5) out.push({ name, kind: 'ab', pts: [P(A[0], A[1]), P(B[0], B[1])], vis }); }
-        else if (mode === 4 || mode === 32 || mode === 8 || mode === 16) out.push({ name, kind: mode === 4 ? 'curve' : 'bnd', pts, vis });
+        if (mode === 2 || pts.length < 2) { if (Math.hypot(B[0] - A[0], B[1] - A[1]) > 0.5) out.push({ name, kind: 'ab', mode: 2, nudge, pts: [P(A[0], A[1]), P(B[0], B[1])], vis }); }
+        else if (mode === 4 || mode === 32 || mode === 8 || mode === 16) out.push({ name, kind: mode === 4 ? 'curve' : 'bnd', mode, nudge, pts, vis });
         i += 8 + cnt;
       }
     }

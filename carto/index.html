@@ -88,6 +88,7 @@ th{font-weight:600;color:var(--mute)}
 @media(prefers-reduced-motion:no-preference){.bar i{transition:width .3s}}
   #cmp{position:fixed;inset:0;z-index:50;background:var(--bg);display:flex;flex-direction:column;overflow-y:auto}
   #cmp[hidden],#cmp [hidden]{display:none!important}
+  #aogList tr.on td{background:color-mix(in srgb,#ec4899 18%,transparent)}
   .grtab td{vertical-align:top;padding:4px;border:1px solid var(--line);min-width:120px}.grtab td.on{outline:3px solid #facc15}.grtab input{display:block;width:100%;margin-top:4px;min-height:34px}
   #cmp.single .cmp-panes{grid-template-columns:1fr}#cmp.single .cmp-pane+.cmp-pane{display:none}
   .cmp-head{position:sticky;top:0;z-index:2;background:var(--bg);display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line)}
@@ -119,12 +120,23 @@ th{font-weight:600;color:var(--mute)}
   <button class="btn small" id="btnTools" title="Une carte : zone, périmètre d'isolement, passages d'enrouleur et de pulvérisateur">Tracés</button>
 </header>
 <div id="cmp" hidden>
-  <div class="cmp-head"><b id="cmpTitle">Comparer deux cartes</b><span class="row" style="margin:0;gap:6px;flex-wrap:wrap;justify-content:flex-end"><button class="btn small ghost" id="cmpDraw">Dessiner une zone</button><button class="btn small" id="cmpDrawOk" hidden>Terminer la zone</button><button class="btn small ghost" id="cmpDrawClear" hidden>Effacer</button><button class="btn small ghost" id="cmpSave" hidden>Enregistrer la zone</button><select id="cmpTrials" aria-label="Zones enregistrées" style="width:auto;min-height:34px;font-size:14px" hidden></select><button class="btn small ghost" id="cmpGridBtn">Grille d'essai</button><button class="btn small ghost" id="cmpIsoBtn">Périmètre</button><button class="btn small ghost" id="cmpIrrBtn">Irrigation</button><button class="btn small ghost" id="cmpSprBtn">Pulvérisateur</button><button class="btn small ghost" id="cmpAog" title="Lignes de guidage AgOpenGPS">Lignes AOG</button><button class="btn small ghost" id="cmpClose">Fermer</button></span></div>
+  <div class="cmp-head"><b id="cmpTitle">Comparer deux cartes</b><span class="row" style="margin:0;gap:6px;flex-wrap:wrap;justify-content:flex-end"><button class="btn small ghost" id="cmpDraw">Dessiner une zone</button><button class="btn small" id="cmpDrawOk" hidden>Terminer la zone</button><button class="btn small ghost" id="cmpDrawClear" hidden>Effacer</button><button class="btn small ghost" id="cmpSave" hidden>Enregistrer la zone</button><select id="cmpTrials" aria-label="Zones enregistrées" style="width:auto;min-height:34px;font-size:14px" hidden></select><button class="btn small ghost" id="cmpGridBtn">Grille d'essai</button><button class="btn small ghost" id="cmpAogEdBtn">AgOpenGPS</button><button class="btn small ghost" id="cmpIsoBtn">Périmètre</button><button class="btn small ghost" id="cmpIrrBtn">Irrigation</button><button class="btn small ghost" id="cmpSprBtn">Pulvérisateur</button><button class="btn small ghost" id="cmpAog" title="Lignes de guidage AgOpenGPS">Lignes AOG</button><button class="btn small ghost" id="cmpClose">Fermer</button></span></div>
   <div class="cmp-panes">
     <div class="cmp-pane"><select id="cmpSelA" aria-label="Carte de gauche"></select><div class="cmp-map" id="cmpMapA"></div><div class="cmp-leg" id="cmpLegA"></div></div>
     <div class="cmp-pane"><select id="cmpSelB" aria-label="Carte de droite"></select><div class="cmp-map" id="cmpMapB"></div><div class="cmp-leg" id="cmpLegB"></div></div>
   </div>
   <div class="cmp-zone" id="cmpZone" hidden></div>
+  <div class="cmp-zone" id="cmpAogBox" hidden>
+    <b>Données AgOpenGPS de la parcelle</b>
+    <div id="aogList"></div>
+    <div class="row" style="margin:6px 0 0;gap:6px;flex-wrap:wrap;align-items:flex-end">
+      <button class="btn small ghost" id="aogAddAB">Nouvelle ligne AB</button><button class="btn small ghost" id="aogFromPlan">Ligne sur le 1er passage tracé</button>
+      <div style="flex:0 0 auto"><label for="aogHeadD" style="margin-top:0">Tournière à (m du bord)</label><input type="number" id="aogHeadD" value="24" min="1" max="200" step="1" style="width:90px"></div>
+      <button class="btn small ghost" id="aogHeadGo">Recréer la tournière</button><button class="btn small ghost" id="aogHeadDel">Supprimer la tournière</button>
+    </div>
+    <div class="row" style="margin:6px 0 0;gap:6px;flex-wrap:wrap"><button class="btn small" id="aogExpTracks">Exporter TrackLines.txt</button><button class="btn small" id="aogExpHead">Exporter Headland.txt</button><button class="btn small" id="aogExpBnd">Exporter Boundary.txt</button><button class="btn small ghost" id="aogEdOff">Fermer</button></div>
+    <p class="hint" style="margin:4px 0">Touchez une ligne sur la carte pour la retrouver dans le tableau. Décalage : + vers la droite, − vers la gauche, dans le sens A → B. Les fichiers exportés remplacent ceux du dossier du champ dans AgOpenGPS (champ fermé ; gardez une copie des anciens). Les modifications sont gardées dans Carto Plaine et synchronisées.</p>
+  </div>
   <div class="cmp-zone" id="cmpGridBox" hidden>
     <div class="row" style="margin:0;align-items:flex-end;gap:8px;flex-wrap:wrap">
       <div style="flex:0 0 auto"><label for="grRows" style="margin-top:0">Lignes</label><input type="number" id="grRows" value="2" min="1" max="26" step="1" style="width:70px"></div>
@@ -395,7 +407,7 @@ th{font-weight:600;color:var(--mute)}
           </div>
           <div class="scroll" id="sampleList"></div>
         </div>
-        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-16-8</p>
+        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-16-9</p>
       </div>
     </section>
 
@@ -562,7 +574,7 @@ th{font-weight:600;color:var(--mute)}
 <script src="lib/proj4.js"></script>
 <script src="lib/shp.min.js"></script>
 <script src="lib/jszip.min.js"></script>
-<script src="core.js?v=2026-12-16-8"></script>
-<script src="app.js?v=2026-12-16-8"></script>
+<script src="core.js?v=2026-12-16-9"></script>
+<script src="app.js?v=2026-12-16-9"></script>
 </body>
 </html>

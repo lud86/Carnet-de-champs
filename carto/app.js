@@ -319,17 +319,17 @@ function aogFeatures(f, cur) {
   const hd = (f.headland || []).map(r => ({ type: 'Feature', properties: { k: 'head', name: 'Tournière', field: f.name, cur: cur ? 1 : 0 }, geometry: { type: 'LineString', coordinates: r } }));
   if (!f.guides || !f.guides.length) return hd;
   const b = C.bboxOf(f.rings), lat = (b[1] + b[3]) / 2, mx = C.mPerDegLon(lat), my = C.mPerDegLat(lat), ext = Math.hypot((b[2] - b[0]) * mx, (b[3] - b[1]) * my) + 100;
-  return f.guides.filter(g => g.vis !== false && g.pts && g.pts.length >= 2).map(g => {
+  return f.guides.map((g, gi) => [g, gi]).filter(([g]) => (g.vis !== false || cur === 'edit') && g.pts && g.pts.length >= 2).map(([g, gi]) => {
     let pts = g.pts;
     if (g.kind === 'ab') { const [A, B] = pts, dx = (B[0] - A[0]) * mx, dy = (B[1] - A[1]) * my, L = Math.hypot(dx, dy) || 1, c = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2], ux = dx / L * ext / mx, uy = dy / L * ext / my;
       pts = [[c[0] - ux, c[1] - uy], [c[0] + ux, c[1] + uy]]; }
-    return { type: 'Feature', properties: { k: g.kind, name: g.name || '', field: f.name, cur: cur ? 1 : 0 }, geometry: { type: 'LineString', coordinates: pts } };
+    return { type: 'Feature', properties: { k: g.kind, name: g.name || '', field: f.name, cur: cur ? 1 : 0, gi, hid: g.vis === false ? 1 : 0 }, geometry: { type: 'LineString', coordinates: pts } };
   }).concat(hd);
 }
 function aogShow() {
   const fc = { type: 'FeatureCollection', features: S.fields.flatMap(f => aogFeatures(f, S.field && f.id === S.field.id)) };
   if (map.getSource && map.getSource('aog')) { map.getSource('aog').setData(fc); map.setLayoutProperty('aog-line', 'visibility', S.aogOn ? 'visible' : 'none'); }
-  const cf = S.field && (S.fields.find(f => f.id === S.field.id) || S.field), cur = { type: 'FeatureCollection', features: cf ? aogFeatures(cf, true) : [] };
+  const cf = S.field && (S.fields.find(f => f.id === S.field.id) || S.field), cur = { type: 'FeatureCollection', features: cf ? aogFeatures(cf, CMP.aogEd ? 'edit' : true) : [] };
   (typeof CMP !== 'undefined' ? CMP.maps : []).forEach(m => { if (m.getSource('aog')) { m.getSource('aog').setData(cur); m.setLayoutProperty('aog-line', 'visibility', S.aogOn ? 'visible' : 'none'); } });
   const n = S.fields.reduce((s, f) => s + ((f.guides || []).length), 0);
   ['btnAog', 'cmpAog'].forEach(id => { const b = $(id); if (b) { b.classList.toggle('on', S.aogOn); b.title = n ? `${n} ligne(s) de guidage AgOpenGPS : afficher ou masquer` : 'Aucune ligne de guidage : importez le dossier Fields d\'AgOpenGPS (TrackLines.txt)'; } });
@@ -2559,8 +2559,8 @@ async function pushCarnetBoundary(carnetId, rings, ha) {
 }
 // Boundary.txt d'AgOpenGPS : « $Boundary », puis pour chaque anneau : traversable (False), nombre de points,
 // « est,nord,cap » en mètres dans le plan local du champ (origine StartFix de Field.txt), cap en radians
-function boundaryTxt(rings, o) {
-  const P = C.LocalPlane(o.lat, o.lon), out = ['$Boundary'];
+function boundaryTxt(rings, o, head) {
+  const P = C.LocalPlane(o.lat, o.lon), out = [head || '$Boundary'];
   for (const rg of rings) {
     const pts = openRing(rg).map(p => P.toLocal(p[1], p[0])), n = pts.length;
     out.push('False', String(n));
@@ -2583,7 +2583,7 @@ async function onFieldTxt(e) {
   const file = e.target.files[0]; e.target.value = ''; if (!file || !S.field) return;
   const o = C.parseFieldTxt(await file.text()); if (!o) return flash('Field.txt illisible : ligne StartFix introuvable.');
   const f = Object.assign({}, S.field, { aogOrigin: o }); await DB.put('fields', f); S.field = f; const k = S.fields.findIndex(x => x.id === f.id); if (k >= 0) S.fields[k] = f;
-  exportBoundary();
+  const next = S.aogAfter || exportBoundary; S.aogAfter = null; next();
 }
 
 // ---------- Comparer deux cartes côte à côte ----------
@@ -2670,8 +2670,8 @@ function cmpMap(el) {
     m.addLayer({ id: 'iso-buf', type: 'line', source: 'iso', filter: ['==', ['get', 'k'], 'b'], paint: { 'line-color': '#dc2626', 'line-width': 2.5, 'line-dasharray': [3, 2] } });
     if (CMP.iso) m.getSource('iso').setData(CMP.iso);
     m.addSource('aog', { type: 'geojson', data: EMPTY });
-    m.addLayer({ id: 'aog-line', type: 'line', source: 'aog', layout: { visibility: S.aogOn ? 'visible' : 'none', 'line-cap': 'round' }, paint: { 'line-color': ['case', ['==', ['get', 'k'], 'bnd'], '#a78bfa', ['==', ['get', 'k'], 'head'], '#22d3ee', '#ec4899'], 'line-width': 2.5, 'line-dasharray': ['case', ['==', ['get', 'k'], 'ab'], ['literal', [1]], ['==', ['get', 'k'], 'head'], ['literal', [1, 1]], ['literal', [3, 1.5]]] } });
-    m.getSource('aog').setData({ type: 'FeatureCollection', features: aogFeatures(S.fields.find(f => f.id === S.field.id) || S.field, true) });
+    m.addLayer({ id: 'aog-line', type: 'line', source: 'aog', layout: { visibility: S.aogOn ? 'visible' : 'none', 'line-cap': 'round' }, paint: { 'line-opacity': ['case', ['==', ['get', 'hid'], 1], 0.35, 1], 'line-color': ['case', ['==', ['get', 'k'], 'bnd'], '#a78bfa', ['==', ['get', 'k'], 'head'], '#22d3ee', '#ec4899'], 'line-width': ['case', ['==', ['get', 'gi'], CMP.aogSel ?? -1], 6, 2.5], 'line-dasharray': ['case', ['==', ['get', 'k'], 'ab'], ['literal', [1]], ['==', ['get', 'k'], 'head'], ['literal', [1, 1]], ['literal', [3, 1.5]]] } });
+    m.getSource('aog').setData({ type: 'FeatureCollection', features: aogFeatures(S.fields.find(f => f.id === S.field.id) || S.field, CMP.aogEd ? 'edit' : true) });
     m.addSource('grid', { type: 'geojson', data: EMPTY });
     m.addLayer({ id: 'grid-fill', type: 'fill', source: 'grid', paint: { 'fill-color': ['get', 'col'], 'fill-opacity': 0.55 } });
     m.addLayer({ id: 'grid-line', type: 'line', source: 'grid', paint: { 'line-color': ['case', ['==', ['get', 'sel'], 1], '#facc15', '#111827'], 'line-width': ['case', ['==', ['get', 'sel'], 1], 4, 1.5] } });
@@ -2684,6 +2684,8 @@ function cmpMap(el) {
   m.on('mousemove', e => { CMP.pending = e.lngLat; if (!CMP.raf) CMP.raf = requestAnimationFrame(() => { CMP.raf = 0; cmpProbe(CMP.pending); }); });
   m.on('click', e => {
     if (CMP.gridPlacing) { gridPlaceAt(e.lngLat); return; }
+    if (CMP.aogAdd) { aogAddPt(e.lngLat); return; }
+    if (CMP.aogEd && m.getLayer('aog-line')) { const f = m.queryRenderedFeatures([[e.point.x - 6, e.point.y - 6], [e.point.x + 6, e.point.y + 6]], { layers: ['aog-line'] }).find(x => x.properties.gi !== undefined && x.properties.gi !== null); if (f) { aogSelect(+f.properties.gi); return; } }
     if (CMP.drawing) { CMP.zone.push([e.lngLat.lng, e.lngLat.lat]); cmpZoneShow(); return; }
     if (CMP.grid && CMP.mode === 'tools' && m.getLayer('grid-fill')) { const f = m.queryRenderedFeatures(e.point, { layers: ['grid-fill'] })[0]; if (f) { gridPick(f.properties.i); return; } }
     cmpProbe(e.lngLat); });
@@ -2695,8 +2697,8 @@ function cmpOpen(mode) {
   if (!S.field) return flash("Choisissez d'abord une parcelle.");
   const one = mode === 'tools'; CMP.mode = mode;
   $('cmp').classList.toggle('single', one);
-  ['cmpIsoBtn', 'cmpIrrBtn', 'cmpSprBtn', 'cmpGridBtn'].forEach(id => $(id).hidden = !one);
-  if (!one) ['cmpIrrBox', 'cmpSprBox', 'cmpIsoBox', 'cmpGridBox'].forEach(id => $(id).hidden = true);
+  ['cmpIsoBtn', 'cmpIrrBtn', 'cmpSprBtn', 'cmpGridBtn', 'cmpAogEdBtn'].forEach(id => $(id).hidden = !one);
+  if (!one) ['cmpIrrBox', 'cmpSprBox', 'cmpIsoBox', 'cmpGridBox', 'cmpAogBox'].forEach(id => $(id).hidden = true);
   CMP.layers = cmpLayers(); CMP.last = null;
   // sans carte calculée, on ouvre quand même (photo aérienne) : utile pour dessiner une zone ou vérifier un isolement
   const opts = CMP.layers.length ? layerOptions(CMP.layers) : '<option value="">Photo aérienne seule</option>';
@@ -2760,11 +2762,102 @@ $('cmpDrawOk').onclick = cmpZoneEnd;
 $('cmpDrawClear').onclick = () => { $('cmpSave').hidden = true; if ($('cmpTrials').value) $('cmpTrials').value = ''; CMP.drawing = false; CMP.zone = []; $('cmpDraw').classList.remove('on'); $('cmpDrawOk').hidden = true; $('cmpDrawClear').hidden = true; $('cmpZone').hidden = true; CMP.maps.forEach(m => m.doubleClickZoom.enable()); cmpZoneShow(); };
 $('cmpSelA').onchange = () => { cmpRender(0); if (CMP.last) cmpProbe(CMP.last); if (!CMP.drawing && CMP.zone.length >= 3) cmpZoneStats(); if (CMP.grid && CMP.mode === 'cmp') gridOpen(CMP.grid); };
 $('cmpSelB').onchange = () => { cmpRender(1); if (CMP.last) cmpProbe(CMP.last); if (!CMP.drawing && CMP.zone.length >= 3) cmpZoneStats(); if (CMP.grid && CMP.mode === 'cmp') gridOpen(CMP.grid); };
-$('cmpClose').onclick = () => { $('grOff').click(); $('irrOff').click(); $('sprOff').click(); $('cmpIsoOff').click(); $('cmpDrawClear').click(); $('cmp').hidden = true; CMP.maps.forEach(m => m.remove()); CMP.maps = []; };
+$('cmpClose').onclick = () => { $('aogEdOff').click(); $('grOff').click(); $('irrOff').click(); $('sprOff').click(); $('cmpIsoOff').click(); $('cmpDrawClear').click(); $('cmp').hidden = true; CMP.maps.forEach(m => m.remove()); CMP.maps = []; };
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('cmp').hidden) $('cmpClose').click(); });
 
 
 
+// ---------- Modifier et réexporter les données AgOpenGPS (écran Tracés) ----------
+// lignes de guidage (renommer, masquer, décaler, supprimer, ajouter une ligne AB ou reprendre le 1er passage du
+// pulvérisateur / de l'irrigation), tournière recréée à une distance du bord ; export TrackLines.txt, Headland.txt,
+// Boundary.txt dans le repère du champ (Field.txt). Les fichiers remplacent ceux du dossier du champ dans AgOpenGPS.
+CMP.aogEd = false; CMP.aogSel = -1; CMP.aogAdd = null;
+const curField = () => S.field && (S.fields.find(f => f.id === S.field.id) || S.field);
+async function aogSaveField(f) { f.updated = Date.now(); await DB.put('fields', f); const k = S.fields.findIndex(x => x.id === f.id); if (k >= 0) S.fields[k] = f; if (S.field && S.field.id === f.id) S.field = f; aogShow(); }
+function aogSelect(i) {
+  CMP.aogSel = i; CMP.maps.forEach(m => m.getLayer('aog-line') && m.setPaintProperty('aog-line', 'line-width', ['case', ['==', ['get', 'gi'], i], 6, 2.5]));
+  $('aogList').querySelectorAll('tr[data-ai]').forEach(tr => tr.classList.toggle('on', +tr.dataset.ai === i));
+}
+function aogRender() {
+  const f = curField(), G = (f && f.guides) || [], K = { ab: 'Ligne AB', curve: 'Courbe', bnd: 'Bordure' };
+  $('aogList').innerHTML = (G.length ? `<div class="scroll"><table><tr><th>Ligne</th><th>Type</th><th>Visible</th><th>Décaler (m)</th><th></th></tr>${G.map((g, i) => `<tr data-ai="${i}"${i === CMP.aogSel ? ' class="on"' : ''}><td><input type="text" data-an="${i}" value="${esc(g.name || '')}" style="min-width:120px"></td><td>${K[g.kind] || g.kind}</td><td><input type="checkbox" data-av="${i}"${g.vis !== false ? ' checked' : ''} aria-label="Visible"></td><td style="white-space:nowrap"><input type="number" data-ao="${i}" value="" placeholder="+ droite / − gauche" step="0.1" style="width:120px"> <button class="btn small ghost" data-aob="${i}">OK</button></td><td><button class="btn small danger" data-ad="${i}" aria-label="Supprimer">✕</button></td></tr>`).join('')}</table></div>` : '<p class="hint">Aucune ligne de guidage : importez le dossier Fields d\'AgOpenGPS, ou ajoutez-en une.</p>')
+    + `<p class="hint" style="margin:4px 0">${f && f.headland ? `Tournière : ${f.headland.length} contour(s), en cyan sur la carte.` : 'Pas de tournière.'} ${f && f.aogOrigin ? 'Origine du champ AgOpenGPS connue.' : 'Origine du champ inconnue : le fichier Field.txt sera demandé à l\'export.'}</p>`;
+}
+// décalage perpendiculaire (m) d'une ligne, positif à droite du sens A → B
+function aogOffset(g, d) {
+  const pts = g.pts, lat = pts[0][1], mx = C.mPerDegLon(lat), my = C.mPerDegLat(lat), n = pts.length;
+  g.pts = pts.map((p, i) => { const a = pts[Math.max(0, i - 1)], b = pts[Math.min(n - 1, i + 1)], dx = (b[0] - a[0]) * mx, dy = (b[1] - a[1]) * my, L = Math.hypot(dx, dy) || 1; return [p[0] + dy / L * d / mx, p[1] - dx / L * d / my]; });
+}
+$('aogList').addEventListener('change', async e => {
+  const t = e.target, f = curField(); if (!f || !f.guides) return;
+  if (t.dataset.an) { f.guides[+t.dataset.an].name = t.value.trim(); await aogSaveField(f); }
+  if (t.dataset.av) { f.guides[+t.dataset.av].vis = t.checked; await aogSaveField(f); }
+});
+$('aogList').addEventListener('click', async e => {
+  const f = curField(); if (!f || !f.guides) return;
+  const tr = e.target.closest('tr[data-ai]'), ob = e.target.closest('[data-aob]'), dl = e.target.closest('[data-ad]');
+  if (ob) { const i = +ob.dataset.aob, v = parseFloat(String($('aogList').querySelector(`[data-ao="${i}"]`).value).replace(',', '.')); if (!Number.isFinite(v) || !v) return flash('Indiquez un décalage en mètres (+ à droite, − à gauche du sens A → B).'); aogOffset(f.guides[i], v); await aogSaveField(f); aogRender(); aogSelect(i); flash(`« ${f.guides[i].name} » décalée de ${fmt(v, 1)} m.`); return; }
+  if (dl) { const i = +dl.dataset.ad; if (!confirm(`Supprimer la ligne « ${f.guides[i].name} » ?`)) return; f.guides.splice(i, 1); CMP.aogSel = -1; await aogSaveField(f); aogRender(); return; }
+  if (tr && !e.target.closest('input')) aogSelect(+tr.dataset.ai);
+});
+$('cmpAogEdBtn').onclick = () => {
+  $('cmpAogBox').hidden = !$('cmpAogBox').hidden; CMP.aogEd = !$('cmpAogBox').hidden;
+  if (CMP.aogEd && !S.aogOn) aogToggle(); aogShow(); aogRender(); CMP.maps.forEach(m => m.resize());
+};
+$('aogEdOff').onclick = () => { CMP.aogEd = false; CMP.aogAdd = null; CMP.aogSel = -1; $('cmpAogBox').hidden = true; aogShow(); };
+$('aogAddAB').onclick = () => { CMP.aogAdd = []; $('cmpRead').textContent = 'Touchez le point A de la nouvelle ligne, puis le point B.'; };
+async function aogAddPt(ll) {
+  CMP.aogAdd.push([ll.lng, ll.lat]);
+  if (CMP.aogAdd.length < 2) { $('cmpRead').textContent = 'Point A placé : touchez le point B.'; return; }
+  const f = curField(), pts = CMP.aogAdd; CMP.aogAdd = null;
+  const name = prompt('Nom de la ligne', `AB ${((f.guides || []).length) + 1}`); if (!name) { $('cmpRead').textContent = ''; return; }
+  f.guides = (f.guides || []).concat([{ name: name.trim(), kind: 'ab', mode: 2, nudge: 0, vis: true, pts }]);
+  await aogSaveField(f); aogRender(); aogSelect(f.guides.length - 1); $('cmpRead').textContent = 'Ligne ajoutée.';
+}
+$('aogFromPlan').onclick = async () => {
+  const P = CMP.irr && CMP.irr.plans[CMP.irr.cur]; if (!P || !P.lines.length) return flash('Tracez d\'abord les passages (Pulvérisateur ou Irrigation) et choisissez une proposition.', 6000);
+  const l = P.lines[0], f = curField(), curve = l.length > 2;
+  const name = prompt('Nom de la ligne', `${CMP.irr.kind === 'spr' ? 'Pulvé' : 'Enrouleur'} ${P.ax.label.replace(/\s*\(.*\)/, '')}`); if (!name) return;
+  f.guides = (f.guides || []).concat([{ name: name.trim(), kind: curve ? 'curve' : 'ab', mode: curve ? 4 : 2, nudge: 0, vis: true, pts: l.map(p => p.slice()) }]);
+  await aogSaveField(f); if ($('cmpAogBox').hidden) $('cmpAogEdBtn').click(); else aogRender(); aogSelect(f.guides.length - 1);
+  flash(`Ligne « ${name.trim()} » créée sur le 1er passage : exportez TrackLines.txt pour l'avoir dans AgOpenGPS.`, 7000);
+};
+$('aogHeadGo').onclick = async () => {
+  const d = +$('aogHeadD').value; if (!(d > 0)) return flash('Indiquez la largeur de la tournière en mètres.');
+  if (!window.turf) await loadScript('lib/turf.min.js');
+  const f = curField(), b = window.turf.buffer(window.turf.polygon(f.rings), -d, { units: 'meters', steps: 8 });
+  if (!b || !b.geometry) return flash('Tournière impossible : la parcelle est trop étroite pour cette largeur.');
+  const polys = b.geometry.type === 'Polygon' ? [b.geometry.coordinates] : b.geometry.coordinates;
+  f.headland = polys.sort((p, q) => q[0].length - p[0].length).flat();
+  await aogSaveField(f); aogRender(); flash(`Tournière recréée à ${fmt(d, 0)} m du bord. Elle sert au pulvérisateur ; exportez Headland.txt pour AgOpenGPS.`, 7000);
+};
+$('aogHeadDel').onclick = async () => { const f = curField(); if (!f.headland || !confirm('Supprimer la tournière ?')) return; delete f.headland; await aogSaveField(f); aogRender(); };
+// export dans le repère du champ ; sans origine connue, on demande Field.txt puis on reprend l'export
+function aogNeedOrigin(fn) { const f = curField(); if (f.aogOrigin) return false; S.aogAfter = fn; flash("Choisissez le fichier Field.txt de ce champ (dossier AgOpenGPS/Fields/…) : il donne l'origine du champ.", 8000); $('inFieldTxt').click(); return true; }
+function dlTxt(name, txt) { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([txt], { type: 'text/plain' })); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); }
+function tracksTxt(guides, o) {
+  const P = C.LocalPlane(o.lat, o.lon), out = ['$TrackLines'], hd = (a, b) => { let h = Math.atan2(b.e - a.e, b.n - a.n); if (h < 0) h += 2 * Math.PI; return h; }, xy = q => `${q.e.toFixed(3)},${q.n.toFixed(3)}`;
+  for (const g of guides) {
+    if (!g.pts || g.pts.length < 2) continue;
+    const pts = g.pts.map(p => P.toLocal(p[1], p[0])), A = pts[0], B = pts[pts.length - 1], mode = g.mode || (g.kind === 'curve' ? 4 : 2), cur = mode !== 2;
+    out.push(g.name || 'Ligne', hd(A, B).toFixed(6), xy(A), xy(B), String(g.nudge || 0), String(mode), g.vis === false ? 'False' : 'True', String(cur ? pts.length : 0));
+    if (cur) pts.forEach((q, i) => out.push(`${xy(q)},${hd(pts[Math.max(0, i - 1)], pts[Math.min(pts.length - 1, i + 1)]).toFixed(5)}`));
+  }
+  return out.join('\r\n') + '\r\n';
+}
+$('aogExpTracks').onclick = function go() {
+  const f = curField(); if (!f) return; if (aogNeedOrigin(go)) return;
+  if (!(f.guides || []).length) return flash('Aucune ligne à exporter.');
+  dlTxt('TrackLines.txt', tracksTxt(f.guides, f.aogOrigin));
+  flash('TrackLines.txt prêt : fermez le champ dans AgOpenGPS, remplacez le fichier du dossier du champ (gardez une copie de l\'ancien), puis rouvrez le champ.', 9000);
+};
+$('aogExpHead').onclick = function go() {
+  const f = curField(); if (!f) return; if (aogNeedOrigin(go)) return;
+  if (!f.headland) return flash('Pas de tournière : recréez-la d\'abord.');
+  dlTxt('Headland.txt', boundaryTxt(f.headland, f.aogOrigin, '$Headland'));
+  flash('Headland.txt prêt : remplacez celui du dossier du champ dans AgOpenGPS (gardez une copie de l\'ancien).', 8000);
+};
+$('aogExpBnd').onclick = () => { S.aogAfter = null; exportBoundary(); };
 // ---------- Périmètre d'isolement (Comparer) ----------
 // tampon de d mètres autour de la zone (ou de la parcelle) ; parcelles du Carnet et parcelles voisines du RPG (IGN)
 // qui le touchent, avec leur culture et leur distance au plus près
