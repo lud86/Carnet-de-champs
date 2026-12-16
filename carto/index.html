@@ -115,7 +115,7 @@ th{font-weight:600;color:var(--mute)}
   <button class="btn small" id="btnCmp" title="Comparer deux cartes côte à côte">Comparer</button>
 </header>
 <div id="cmp" hidden>
-  <div class="cmp-head"><b id="cmpTitle">Comparer deux cartes</b><span class="row" style="margin:0;gap:6px;flex-wrap:wrap;justify-content:flex-end"><button class="btn small ghost" id="cmpDraw">Dessiner une zone</button><button class="btn small" id="cmpDrawOk" hidden>Terminer la zone</button><button class="btn small ghost" id="cmpDrawClear" hidden>Effacer</button><button class="btn small ghost" id="cmpSave" hidden>Enregistrer la zone</button><select id="cmpTrials" aria-label="Zones enregistrées" style="width:auto;min-height:34px;font-size:14px" hidden></select><button class="btn small ghost" id="cmpIsoBtn">Périmètre</button><button class="btn small ghost" id="cmpIrrBtn">Irrigation</button><button class="btn small ghost" id="cmpClose">Fermer</button></span></div>
+  <div class="cmp-head"><b id="cmpTitle">Comparer deux cartes</b><span class="row" style="margin:0;gap:6px;flex-wrap:wrap;justify-content:flex-end"><button class="btn small ghost" id="cmpDraw">Dessiner une zone</button><button class="btn small" id="cmpDrawOk" hidden>Terminer la zone</button><button class="btn small ghost" id="cmpDrawClear" hidden>Effacer</button><button class="btn small ghost" id="cmpSave" hidden>Enregistrer la zone</button><select id="cmpTrials" aria-label="Zones enregistrées" style="width:auto;min-height:34px;font-size:14px" hidden></select><button class="btn small ghost" id="cmpIsoBtn">Périmètre</button><button class="btn small ghost" id="cmpIrrBtn">Irrigation</button><button class="btn small ghost" id="cmpSprBtn">Pulvérisateur</button><button class="btn small ghost" id="cmpClose">Fermer</button></span></div>
   <div class="cmp-panes">
     <div class="cmp-pane"><select id="cmpSelA" aria-label="Carte de gauche"></select><div class="cmp-map" id="cmpMapA"></div><div class="cmp-leg" id="cmpLegA"></div></div>
     <div class="cmp-pane"><select id="cmpSelB" aria-label="Carte de droite"></select><div class="cmp-map" id="cmpMapB"></div><div class="cmp-leg" id="cmpLegB"></div></div>
@@ -130,6 +130,18 @@ th{font-weight:600;color:var(--mute)}
     </div>
     <p class="hint" style="margin:4px 0">Passages parallèles à une bordure (ou à l'axe du plus petit rectangle englobant la parcelle) : le premier à la distance choisie de la bordure, tous espacés au plus de la largeur maximale, l'enrouleur s'arrêtant à la même distance des bouts. La zone dessinée sert de contour si elle existe. En orange : la bordure de référence.</p>
     <div id="irrRes"></div>
+  </div>
+  <div class="cmp-zone" id="cmpSprBox" hidden>
+    <div class="row" style="margin:0;align-items:flex-end;gap:8px;flex-wrap:wrap">
+      <div style="flex:0 0 auto"><label for="sprW" style="margin-top:0">Largeur de rampe (m)</label><input type="number" id="sprW" value="24" min="6" max="60" step="1" style="width:90px"></div>
+      <div style="flex:0 0 auto"><label for="sprH" style="margin-top:0">Tours de tournière</label><input type="number" id="sprH" value="1" min="0" max="4" step="1" style="width:80px"></div>
+      <div style="flex:0 0 auto"><label for="sprV" style="margin-top:0">Vitesse (km/h)</label><input type="number" id="sprV" value="10" min="3" max="30" step="0.5" style="width:80px"></div>
+      <div style="flex:0 0 auto"><label for="sprT" style="margin-top:0">Demi-tour (s)</label><input type="number" id="sprT" value="30" min="5" max="180" step="5" style="width:80px"></div>
+      <div style="flex:1 1 200px"><label for="sprAxis" style="margin-top:0">Alignement</label><select id="sprAxis"></select></div>
+      <button class="btn small" id="sprGo" style="flex:0 0 auto">Tracer</button><button class="btn small ghost" id="sprKml" style="flex:0 0 auto">Exporter KML</button><button class="btn small ghost" id="sprOff" style="flex:0 0 auto">Retirer</button>
+    </div>
+    <p class="hint" style="margin:4px 0">Passages (jalonnage) parallèles à une bordure, le premier à une demi-rampe du bord, puis tous les largeur de rampe ; ils s'arrêtent sur la tournière (largeur de rampe × nombre de tours). Temps = passages et tournière à la vitesse choisie + demi-tours ; un demi-tour sur un bout en biais compte 1,5 fois plus. En orange : la bordure de référence.</p>
+    <div id="sprRes"></div>
   </div>
   <div class="cmp-zone" id="cmpIsoBox" hidden>
     <div class="row" style="margin:0;align-items:flex-end;gap:8px">
@@ -361,7 +373,7 @@ th{font-weight:600;color:var(--mute)}
           </div>
           <div class="scroll" id="sampleList"></div>
         </div>
-        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-16-1</p>
+        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-16-2</p>
       </div>
     </section>
 
@@ -528,7 +540,7 @@ th{font-weight:600;color:var(--mute)}
 <script src="lib/proj4.js"></script>
 <script src="lib/shp.min.js"></script>
 <script src="lib/jszip.min.js"></script>
-<script src="core.js?v=2026-12-16-1"></script>
-<script src="app.js?v=2026-12-16-1"></script>
+<script src="core.js?v=2026-12-16-2"></script>
+<script src="app.js?v=2026-12-16-2"></script>
 </body>
 </html>

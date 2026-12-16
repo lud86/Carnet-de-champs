@@ -95,3 +95,7 @@ Le Carnet (onglet Récoltes, tablette du tracteur) lie `Documents\RateController
 ## Passages d'irrigation
 
 Écran Comparer, bouton « Irrigation » : distance à la bordure, largeur maximale entre passages, alignement (bordures principales du contour simplifié, ou axe du plus petit rectangle englobant ; « Automatique » les essaie toutes). Passages parallèles, premier à la distance choisie de la bordure de référence, écartement régulier ≤ largeur max, arrêt à la même distance des bouts ; contour de la zone dessinée s'il y en a une. Classement : nombre de passages, passages courts (< 150 m), surface à plus de largeur/2 d'un passage, longueur totale ; la première proposition est conseillée. Export KML des passages.
+
+## Jalonnage du pulvérisateur
+
+Écran Comparer, bouton « Pulvérisateur » : largeur de rampe, tours de tournière, vitesse, durée d'un demi-tour, alignement (mêmes axes que l'irrigation). Passages tous les W m (premier à W/2 de la bordure de référence), arrêtés sur la tournière (W × tours). Temps = (longueur des passages + tournière) / vitesse + demi-tours (× 1,5 sur les bouts en biais de plus de 30°) ; recouvrement de la dernière passe, passages courts (< 100 m). Proposition conseillée = la plus rapide. Export KML.

@@ -2686,7 +2686,7 @@ $('cmpDrawOk').onclick = cmpZoneEnd;
 $('cmpDrawClear').onclick = () => { $('cmpSave').hidden = true; if ($('cmpTrials').value) $('cmpTrials').value = ''; CMP.drawing = false; CMP.zone = []; $('cmpDraw').classList.remove('on'); $('cmpDrawOk').hidden = true; $('cmpDrawClear').hidden = true; $('cmpZone').hidden = true; CMP.maps.forEach(m => m.doubleClickZoom.enable()); cmpZoneShow(); };
 $('cmpSelA').onchange = () => { cmpRender(0); if (CMP.last) cmpProbe(CMP.last); if (!CMP.drawing && CMP.zone.length >= 3) cmpZoneStats(); };
 $('cmpSelB').onchange = () => { cmpRender(1); if (CMP.last) cmpProbe(CMP.last); if (!CMP.drawing && CMP.zone.length >= 3) cmpZoneStats(); };
-$('cmpClose').onclick = () => { $('irrOff').click(); $('cmpIsoOff').click(); $('cmpDrawClear').click(); $('cmp').hidden = true; CMP.maps.forEach(m => m.remove()); CMP.maps = []; };
+$('cmpClose').onclick = () => { $('irrOff').click(); $('sprOff').click(); $('cmpIsoOff').click(); $('cmpDrawClear').click(); $('cmp').hidden = true; CMP.maps.forEach(m => m.remove()); CMP.maps = []; };
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('cmp').hidden) $('cmpClose').click(); });
 
 
@@ -2830,7 +2830,7 @@ function irrShow(i) {
   P.lines.forEach(l => { feats.push({ type: 'Feature', properties: { k: 'pass' }, geometry: { type: 'LineString', coordinates: l } }); l.forEach(p => feats.push({ type: 'Feature', properties: { k: 'end' }, geometry: { type: 'Point', coordinates: p } })); });
   CMP.irrGeo = { type: 'FeatureCollection', features: feats };
   CMP.maps.forEach(m => m.getSource('irr') && m.getSource('irr').setData(CMP.irrGeo));
-  document.querySelectorAll('#irrRes tr[data-i]').forEach(tr => tr.classList.toggle('on', +tr.dataset.i === i));
+  document.querySelectorAll(CMP.irr.kind === 'spr' ? '#sprRes tr[data-i]' : '#irrRes tr[data-i]').forEach(tr => tr.classList.toggle('on', +tr.dataset.i === i));
 }
 function irrRings() { return CMP.zone.length >= 3 && !CMP.drawing ? [C.closeRing(CMP.zone.slice())] : S.field.rings; }
 function irrFillAxes() {
@@ -2842,14 +2842,14 @@ function irrRun() {
   const d = Math.max(0, +$('irrD').value || 0), W = Math.max(5, +$('irrW').value || 72), rings = irrRings(), { F, axes } = irrAxes(rings);
   const pick = $('irrAxis').value, list = pick === '' ? axes : [axes[+pick]].filter(Boolean);
   const plans = list.map(ax => irrPlan(rings, ax, d, W, F)).sort((a, b) => a.cost - b.cost);
-  CMP.irr = { F, plans, cur: 0 };
+  CMP.irr = { F, plans, cur: 0, kind: 'irr' };
   const L = 'ABCDEFG';
   $('irrRes').innerHTML = plans.length ? `<div class="scroll"><table><tr><th></th><th>Alignement</th><th>Passages</th><th>Écartement</th><th>Longueur totale</th><th>Passages courts (&lt; 150 m)</th><th>Surface hors portée</th></tr>${plans.map((p, i) => `<tr data-i="${i}" style="cursor:pointer"><td><b>${L[i]}</b>${i === 0 ? ' <span class="pill">conseillée</span>' : ''}</td><td>${esc(p.ax.label)}</td><td>${p.nSeg}${p.nSeg !== p.n ? ` <small>(${p.n} lignes)</small>` : ''}</td><td>${p.n > 1 ? fmt(p.sp, 1) + ' m' : '–'}</td><td>${fmt(p.len / 1000, 2)} km</td><td>${p.short}</td><td>${fmt(p.farPct, 1)} %</td></tr>`).join('')}</table></div>
     <p class="hint">${plans.length > 1 ? `<b>Proposition A conseillée</b> : ${plans[0].nSeg} passages de ${fmt(plans[0].len / plans[0].nSeg, 0)} m en moyenne, ${plans[0].short ? plans[0].short + ' court(s)' : 'aucun court'}, ${fmt(plans[0].farPct, 1)} % de la surface à plus de ${fmt(W / 2, 0)} m d'un passage. ` : ''}Touchez une ligne pour l'afficher. Le classement privilégie le moins de passages (moins de déplacements de l'enrouleur), puis le moins de passages courts et de surface hors portée.</p>` : '<p class="hint">Aucune bordure exploitable.</p>';
   $('irrRes').querySelectorAll('tr[data-i]').forEach(tr => tr.onclick = () => irrShow(+tr.dataset.i));
   irrShow(0);
 }
-$('cmpIrrBtn').onclick = () => { $('cmpIrrBox').hidden = !$('cmpIrrBox').hidden; if (!$('cmpIrrBox').hidden) { irrFillAxes(); irrRun(); CMP.maps.forEach(m => m.resize()); } };
+$('cmpIrrBtn').onclick = () => { $('cmpIrrBox').hidden = !$('cmpIrrBox').hidden; if (!$('cmpIrrBox').hidden) { $('cmpSprBox').hidden = true; irrFillAxes(); irrRun(); CMP.maps.forEach(m => m.resize()); } };
 $('irrGo').onclick = () => { irrFillAxes(); irrRun(); };
 $('irrAxis').onchange = irrRun;
 $('irrOff').onclick = () => { CMP.irr = null; CMP.irrGeo = null; CMP.maps.forEach(m => m.getSource('irr') && m.getSource('irr').setData(EMPTY)); $('irrRes').innerHTML = ''; $('cmpIrrBox').hidden = true; };
@@ -2857,8 +2857,54 @@ $('irrKml').onclick = () => {
   const P = CMP.irr && CMP.irr.plans[CMP.irr.cur]; if (!P) return flash('Tracez d\'abord les passages.');
   const pm = P.lines.map((l, i) => `<Placemark><name>Passage ${i + 1}</name><LineString><coordinates>${l.map(p => p[0].toFixed(7) + ',' + p[1].toFixed(7) + ',0').join(' ')}</coordinates></LineString></Placemark>`).join('');
   const kml = `<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>Passages irrigation ${esc(S.field.name)}</name>${pm}</Document></kml>`;
-  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([kml], { type: 'application/vnd.google-earth.kml+xml' })); a.download = `passages-irrigation-${S.field.name.replace(/[^\w-]+/g, '_')}.kml`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([kml], { type: 'application/vnd.google-earth.kml+xml' })); a.download = `passages-${CMP.irr.kind === 'spr' ? 'pulverisateur' : 'irrigation'}-${S.field.name.replace(/[^\w-]+/g, '_')}.kml`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 };
+
+// ---------- Jalonnage du pulvérisateur (Comparer) ----------
+// Par alignement : passages tous les W m (premier à W/2 de la bordure de référence), arrêtés sur la tournière ;
+// temps de travail (passages + tournière) + demi-tours (×1,5 si le bout est en biais de plus de 30°), recouvrement
+// de la dernière passe. Proposition conseillée = la plus rapide.
+function sprPlan(rings, ax, o, F) {
+  const W = o.W, Hd = o.nH * W, c = Math.cos(ax.ang), sn = Math.sin(ax.ang), rot = q => [q[0] * c + q[1] * sn, -q[0] * sn + q[1] * c], unrot = q => [q[0] * c - q[1] * sn, q[0] * sn + q[1] * c];
+  const R = rings.map(r => r.map(p => rot(F.to(p))));
+  let ymin = 1e9, ymax = -1e9; for (const q of R[0]) { ymin = Math.min(ymin, q[1]); ymax = Math.max(ymax, q[1]); }
+  let y0 = ymin, dir = 1;
+  if (ax.edge) { const ye = (rot(ax.edge[0])[1] + rot(ax.edge[1])[1]) / 2; if (ye - ymin <= ymax - ye) { y0 = ye; dir = 1; } else { y0 = ye; dir = -1; } }
+  const far = dir > 0 ? ymax : ymin, span = Math.abs(far - y0), n = Math.max(1, Math.ceil(span / W - 0.02));
+  const ys = Array.from({ length: n }, (_, i) => y0 + dir * (W / 2 + i * W)), segs = [];
+  let oblique = 0;
+  for (const y of ys) {
+    const xs = []; for (const r of R) for (let i = 0; i < r.length - 1; i++) { const a = r[i], b = r[i + 1]; if ((a[1] <= y && b[1] > y) || (b[1] <= y && a[1] > y)) { const x = a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1]); const tilt = Math.abs(Math.atan2(b[0] - a[0], b[1] - a[1])); xs.push([x, Math.min(tilt, Math.PI - tilt)]); } }
+    xs.sort((p, q) => p[0] - q[0]);
+    for (let i = 0; i + 1 < xs.length; i += 2) { const x0 = xs[i][0] + Hd, x1 = xs[i + 1][0] - Hd; if (x1 - x0 < 10) continue; segs.push({ y, x0, x1, ob: (xs[i][1] > Math.PI / 6 ? 1 : 0) + (xs[i + 1][1] > Math.PI / 6 ? 1 : 0) }); }
+  }
+  const len = segs.reduce((s, x) => s + x.x1 - x.x0, 0), turns = Math.max(0, segs.length - 1), obl = segs.reduce((s, x) => s + x.ob, 0), fOb = segs.length ? obl / (2 * segs.length) : 0;
+  let per = 0; for (let i = 0; i < R[0].length - 1; i++) per += Math.hypot(R[0][i + 1][0] - R[0][i][0], R[0][i + 1][1] - R[0][i][1]);
+  const headLen = o.nH > 0 ? Array.from({ length: o.nH }, (_, k) => Math.max(0, per - 8 * W * (k + 0.5))).reduce((s, v) => s + v, 0) : 0;
+  const v = o.V / 3.6, tWork = (len + headLen) / v, tTurn = turns * o.T * (1 + 0.5 * fOb);
+  const over = (n * W - span) / span * 100, short = segs.filter(x => x.x1 - x.x0 < 100).length;
+  const lines = segs.map(sg => [unrot([sg.x0, sg.y]), unrot([sg.x1, sg.y])].map(F.from));
+  return { ax, nSeg: segs.length, turns, obl, short, over, len, headLen, t: tWork + tTurn, tTurn, lines, cost: tWork + tTurn + short * o.T };
+}
+const hm = sec => { const m = Math.round(sec / 60); return m >= 60 ? `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')}` : `${m} min`; };
+function sprRun() {
+  const o = { W: Math.max(3, +$('sprW').value || 24), nH: Math.max(0, Math.round(+$('sprH').value || 0)), V: Math.max(1, +$('sprV').value || 10), T: Math.max(0, +$('sprT').value || 30) };
+  const rings = irrRings(), { F, axes } = irrAxes(rings), pick = $('sprAxis').value, list = pick === '' ? axes : [axes[+pick]].filter(Boolean);
+  const plans = list.map(ax => sprPlan(rings, ax, o, F)).sort((a, b) => a.cost - b.cost);
+  CMP.irr = { F, plans, cur: 0, kind: 'spr' };
+  const L = 'ABCDEFG', b = plans[0];
+  $('sprRes').innerHTML = plans.length ? `<div class="scroll"><table><tr><th></th><th>Alignement</th><th>Passages</th><th>Demi-tours</th><th>Bouts en biais</th><th>Passages courts (&lt; 100 m)</th><th>Recouvrement dernière passe</th><th>Temps</th></tr>${plans.map((p, i) => `<tr data-i="${i}" style="cursor:pointer"><td><b>${L[i]}</b>${i === 0 ? ' <span class="pill">conseillée</span>' : ''}</td><td>${esc(p.ax.label)}</td><td>${p.nSeg}</td><td>${p.turns}</td><td>${p.obl}</td><td>${p.short}</td><td>${fmt(p.over, 0)} %</td><td><b>${hm(p.t)}</b> <small>(dont ${hm(p.tTurn)} de demi-tours)</small></td></tr>`).join('')}</table></div>
+    <p class="hint">${plans.length > 1 ? `<b>Proposition A conseillée</b> : ${hm(b.t)} pour ${b.nSeg} passages et ${b.turns} demi-tours${b.obl ? `, dont ${b.obl} bout(s) en biais` : ', tous les bouts d\'équerre'}${plans[1] ? `, soit ${hm(Math.max(0, plans[1].t - b.t))} de moins que la proposition B` : ''}. ` : ''}Temps hors remplissages et trajets. Touchez une ligne pour l'afficher.</p>` : '<p class="hint">Aucune bordure exploitable.</p>';
+  $('sprRes').querySelectorAll('tr[data-i]').forEach(tr => tr.onclick = () => irrShow(+tr.dataset.i));
+  irrShow(0);
+}
+function sprFillAxes() { const { axes } = irrAxes(irrRings()), prev = $('sprAxis').value; $('sprAxis').innerHTML = '<option value="">Automatique : toutes les propositions</option>' + axes.map((a, i) => `<option value="${i}">${esc(a.label)}</option>`).join(''); if ([...$('sprAxis').options].some(x => x.value === prev)) $('sprAxis').value = prev; }
+$('cmpSprBtn').onclick = () => { $('cmpSprBox').hidden = !$('cmpSprBox').hidden; if (!$('cmpSprBox').hidden) { $('cmpIrrBox').hidden = true; sprFillAxes(); sprRun(); CMP.maps.forEach(m => m.resize()); } };
+$('sprGo').onclick = () => { sprFillAxes(); sprRun(); };
+$('sprAxis').onchange = sprRun;
+['sprW', 'sprH', 'sprV', 'sprT'].forEach(id => $(id).onchange = sprRun);
+$('sprOff').onclick = () => { CMP.irr = null; CMP.irrGeo = null; CMP.maps.forEach(m => m.getSource('irr') && m.getSource('irr').setData(EMPTY)); $('sprRes').innerHTML = ''; $('cmpSprBox').hidden = true; };
+$('sprKml').onclick = () => $('irrKml').onclick();
 // ---------- Carte Farmstar importée, zones et bandes d'essai enregistrées ----------
 // carte Farmstar : polygones ou points avec une dose, ramenés sur la grille de la parcelle (meta 'fsmap|parcelle|campagne')
 // essais : zones dessinées et bandes, gardées par parcelle (meta 'trials'), synchronisées, comparables au rendement
