@@ -133,3 +133,7 @@ Même bouton (ou import d'un fichier) : shapefile de polygones issus d'une image
 ## Moduler à partir d'une carte
 
 Onglet Modulation, en tête : « Carte » = toutes les cartes de la parcelle (rendements, biomasses, doses INN / Farmstar, analyses de sol, résistivité, relief, images, potentiel, zones). « Dose qui suit la carte » : deux valeurs de la carte (préremplies au 5e et 95e centile) et leur dose, ligne droite bornée, lissage 3 × 3, arrondi (au plus 15 niveaux) ; carte de dose : doses = valeurs de la carte. « Zones » : 2 à 5 classes (k-means lissées), ou une zone par classe pour une carte par classes (type de sol) ; doses à saisir. Le résultat remplace les zones et la modulation de la parcelle (export shapefile / GeoJSON comme avant).
+
+## Renommer une parcelle
+
+Onglet Parcelles, liste « Toutes les parcelles », bouton « Renommer » : le nom change, l'identifiant (et donc cartes, biomasses, zones, modulation, analyses…) reste ; liste et menu se retrient par ordre alphabétique. Le nom choisi (`renamed`) n'est plus écrasé par un nouvel import (dossier AgOpenGPS ou Carnet) ; le lien avec le dossier AgOpenGPS garde l'ancien nom de dossier (`aogName`). Recherche sur le nom actuel.

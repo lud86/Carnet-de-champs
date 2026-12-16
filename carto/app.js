@@ -285,14 +285,15 @@ async function loadFields() {
 }
 function renderFieldList() {
   const q = $('fieldSearch').value.trim() ? slug($('fieldSearch').value) : '';
-  const L = S.fields.filter(f => !q || f.id.includes(q));
-  $('fieldList').innerHTML = S.fields.length ? L.slice(0, 300).map(f => `<div class="item ${S.field && S.field.id === f.id ? 'on' : ''}" data-id="${esc(f.id)}"><div class="grow"><b>${esc(f.name)}</b><small>${fmt(f.areaHa, 2)} ha · ${esc(f.source)}${f.coverage ? ' · couverture' : ''}</small></div><button class="btn small ghost" data-act="go">Voir</button><button class="btn small danger" data-act="del" aria-label="Supprimer">✕</button></div>`).join('')
+  const L = S.fields.filter(f => !q || slug(f.name).includes(q) || f.id.includes(q));
+  $('fieldList').innerHTML = S.fields.length ? L.slice(0, 300).map(f => `<div class="item ${S.field && S.field.id === f.id ? 'on' : ''}" data-id="${esc(f.id)}"><div class="grow"><b>${esc(f.name)}</b><small>${fmt(f.areaHa, 2)} ha · ${esc(f.source)}${f.coverage ? ' · couverture' : ''}</small></div><button class="btn small ghost" data-act="go">Voir</button><button class="btn small ghost" data-act="ren">Renommer</button><button class="btn small danger" data-act="del" aria-label="Supprimer">✕</button></div>`).join('')
     : '<div class="empty">Aucune parcelle. Importez le dossier Fields d\'AgOpenGPS pour commencer.</div>';
 }
 $('fieldSearch').oninput = renderFieldList;
 $('fieldList').onclick = async e => {
   const it = e.target.closest('.item'); if (!it) return;
   const act = e.target.dataset.act;
+  if (act === 'ren') { await renameField(it.dataset.id); return; }
   if (act === 'del') {
     if (e.target.dataset.sure !== '1') { e.target.dataset.sure = '1'; e.target.textContent = 'Confirmer'; return; }
     await deleteField(it.dataset.id); return;
@@ -529,9 +530,25 @@ async function importEntries(entries) {
   await loadFields();
   flash(`${n} parcelle(s) importée(s)${skipped ? `, ${skipped} sans contour ignorée(s)` : ''}${ng ? `, ${ng} ligne(s) de guidage AgOpenGPS` : ''}${nh ? `, ${nh} tournière(s)` : ''}${ne ? `, ${ne} carte(s) d'altitude` : ''}.`, 7000); await loadTrials(); aogShow(); if (S.field) await selectField(S.field.id, true);
 }
+// renommer : le nom change, l'identifiant (et donc toutes les cartes, biomasses, zones…) reste ; la liste se retrie.
+// Un nom donné ici n'est plus écrasé par un nouvel import (AgOpenGPS ou Carnet) ; le lien avec le dossier AgOpenGPS
+// garde l'ancien nom de dossier (aogName).
+async function renameField(id) {
+  const f = S.fields.find(x => x.id === id); if (!f) return;
+  const nm = prompt('Nouveau nom de la parcelle', f.name); if (!nm || !nm.trim() || nm.trim() === f.name) return;
+  const name = nm.trim();
+  if (S.fields.some(x => x.id !== id && x.name.toLowerCase() === name.toLowerCase())) return flash('Une autre parcelle porte déjà ce nom.');
+  const nf = Object.assign({}, f, { name, renamed: true, updated: Date.now() });
+  if (!f.aogName && (f.aogOrigin || (typeof aogDirHas === 'function' && aogDirHas(f)))) nf.aogName = aogFolderName(f);
+  await DB.put('fields', nf);
+  if (S.field && S.field.id === id) S.field = nf;
+  await loadFields(); renderFieldInfo();
+  flash(`« ${f.name} » s'appelle maintenant « ${name} ».${nf.aogName ? ` Dans AgOpenGPS, le dossier garde son nom « ${nf.aogName} ».` : ''}`, 7000);
+}
 async function saveField(name, rings, source, coverage, extra) {
   const id = slug(name);
   const old = await DB.get('fields', id);
+  if (old && old.renamed) name = old.name; // nom choisi dans Carto Plaine : gardé
   // un contour importé d'AgOpenGPS (Boundary.txt) prime sur le KML du Carnet
   if (old && extra && extra.carnetId && /^(AgOpenGPS|Contour modifié)$/.test(old.source)) { rings = old.rings; source = old.source; }
   const g = C.makeGrid(rings, 10);
@@ -2714,7 +2731,7 @@ const hdb = () => new Promise((res, rej) => { const r = indexedDB.open('cartopla
 async function hGet(k) { const d = await hdb(); return new Promise(res => { const q = d.transaction('h').objectStore('h').get(k); q.onsuccess = () => res(q.result || null); q.onerror = () => res(null); }); }
 async function hPut(k, v) { const d = await hdb(); return new Promise(res => { const tx = d.transaction('h', 'readwrite'); tx.objectStore('h').put(v, k); tx.oncomplete = res; tx.onerror = res; }); }
 const aogDirHas = f => AOGD.names.some(n => n.toLowerCase() === aogFolderName(f).toLowerCase());
-const aogFolderName = f => String(f.name).replace(/[\\/:*?"<>|]+/g, '_').trim() || 'Champ';
+const aogFolderName = f => String(f.aogName || f.name).replace(/[\\/:*?"<>|]+/g, '_').trim() || 'Champ';
 async function aogPerm(write) { if (!AOGD.h) return false; const o = { mode: write ? 'readwrite' : 'read' }; if (await AOGD.h.queryPermission(o) === 'granted') return true; return (await AOGD.h.requestPermission(o)) === 'granted'; }
 async function aogDirList() {
   const el = $('aogDirList'); if (!el) return;
