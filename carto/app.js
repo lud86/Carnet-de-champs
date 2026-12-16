@@ -277,7 +277,7 @@ async function loadFields() {
   if (S.field) $('fieldSel').value = S.field.id;
   await mapReady;
   map.getSource('fields').setData({ type: 'FeatureCollection', features: S.fields.map(f => ({ type: 'Feature', properties: { id: f.id, name: f.name }, geometry: { type: 'Polygon', coordinates: f.rings } })) });
-  renderFieldList(); aogShow();
+  renderFieldList(); aogShow(); if (typeof aogAutoSoon === 'function') aogAutoSoon();
   if (S.fields.length && !S.field) {
     const b = S.fields.reduce((a, f) => { const x = C.bboxOf(f.rings); return [Math.min(a[0], x[0]), Math.min(a[1], x[1]), Math.max(a[2], x[2]), Math.max(a[3], x[3])]; }, [180, 90, -180, -90]);
     map.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: 30, duration: 0 });
@@ -2538,7 +2538,7 @@ $('beditOk').onclick = async () => {
   await DB.put('fields', Object.assign({}, f, { rings, areaHa: ha, g, source: src, edited: Date.now(), updated: Date.now() }));
   endBedit(); status('');
   await loadFields(); await selectField(f.id, true); await refreshBioAll();
-  flash(`Contour enregistré (${fmt(ha, 2)} ha)${pushed ? ' et envoyé au Carnet' : ''}. Pour AgOpenGPS : bouton « Boundary.txt pour AgOpenGPS ».`, 8000);
+  flash(`Contour enregistré (${fmt(ha, 2)} ha)${pushed ? ' et envoyé au Carnet' : ''}.${aogAutoOn() && aogDirHas(f) ? ' AgOpenGPS sera mis à jour automatiquement.' : ' Pour AgOpenGPS : « Mettre à jour dans AgOpenGPS ».'}`, 8000);
 };
 // le contour du Carnet est dans son fichier de données sur GitHub : [[lat, lon], …] par anneau
 async function pushCarnetBoundary(carnetId, rings, ha) {
@@ -2623,7 +2623,7 @@ async function aogFiles(f) {
     'Elevation.txt': head.concat(['Latitude,Longitude,Elevation,Quality,Easting,Northing,Heading,Roll']).join('\r\n') + '\r\n', 'Headland.txt': '$Headland\r\n', 'TrackLines.txt': '$TrackLines\r\n' };
   return { o, files, created };
 }
-async function aogSend(f) {
+async function aogSend(f, quiet) {
   f = S.fields.find(x => x.id === f.id) || f;
   const { o, files, created } = await aogFiles(f), name = aogFolderName(f);
   if (!AOGD.h) { // pas d'accès direct : .zip du dossier du champ
@@ -2632,20 +2632,58 @@ async function aogSend(f) {
     if (!f.aogOrigin) { f.aogOrigin = o; await aogSaveField(f); }
     return flash(`« ${name}.zip » prêt : décompressez-le dans le dossier Fields d'AgOpenGPS (si le champ existe déjà, gardez une copie de l'ancien dossier).`, 9000);
   }
-  if (!await aogPerm(true)) return flash('Accès au dossier Fields refusé.');
+  if (quiet ? (await AOGD.h.queryPermission({ mode: 'readwrite' })) !== 'granted' : !await aogPerm(true)) { if (!quiet) flash('Accès au dossier Fields refusé.'); return false; }
   const exists = aogDirHas(f), dh = await AOGD.h.getDirectoryHandle(name, { create: true });
   const write = async (dir, k, v) => { const w = await (await dir.getFileHandle(k, { create: true })).createWritable(); await w.write(v); await w.close(); };
   if (exists) {
     let bak = null;
-    for (const k of Object.keys(files)) { let fh = null; try { fh = await dh.getFileHandle(k); } catch (e) { continue; } bak = bak || await dh.getDirectoryHandle('_avant_carto_' + new Date().toISOString().slice(0, 16).replace(/[-:T]/g, ''), { create: true }); await write(bak, k, await (await fh.getFile()).arrayBuffer()); }
-    if (!f.aogOrigin) { try { const fo = C.parseFieldTxt(await (await (await dh.getFileHandle('Field.txt')).getFile()).text()); if (fo) { f.aogOrigin = fo; await aogSaveField(f); return aogSend(f); } } catch (e) {} }
+    // copie des anciens fichiers, une fois par jour (la première version du jour est gardée)
+    for (const k of Object.keys(files)) { let fh = null; try { fh = await dh.getFileHandle(k); } catch (e) { continue; } bak = bak || await dh.getDirectoryHandle('_avant_carto_' + new Date().toISOString().slice(0, 10).replace(/-/g, ''), { create: true }); let had = false; try { await bak.getFileHandle(k); had = true; } catch (e) {} if (!had) await write(bak, k, await (await fh.getFile()).arrayBuffer()); }
+    if (!f.aogOrigin) { try { const fo = C.parseFieldTxt(await (await (await dh.getFileHandle('Field.txt')).getFile()).text()); if (fo) { f.aogOrigin = fo; await aogSaveField(f, true); return aogSend(f, quiet); } } catch (e) {} }
   } else for (const [k, v] of Object.entries(created)) if (!(k in files)) await write(dh, k, v);
   if (!exists) await write(dh, 'Field.txt', created['Field.txt']);
   for (const [k, v] of Object.entries(files)) await write(dh, k, v);
-  if (!f.aogOrigin) { f.aogOrigin = o; await aogSaveField(f); }
+  if (!f.aogOrigin) { f.aogOrigin = o; await aogSaveField(f, true); }
+  aogSigSet(f);
+  if (quiet) return true;
   await aogDirList();
   flash(exists ? `« ${name} » mis à jour dans AgOpenGPS (contour${f.headland ? ', tournière' : ''}${(f.guides || []).length ? ', lignes' : ''}). Les anciens fichiers sont dans le sous-dossier « _avant_carto_… ». Rouvrez le champ dans AOG.` : `Champ « ${name} » créé dans AgOpenGPS. Ouvrez-le dans AOG et refaites la tournière si besoin.`, 9000);
 }
+// mise à jour automatique (option de cet appareil) : quand le contour, la tournière ou les lignes d'une parcelle qui
+// existe dans AgOpenGPS changent (ici ou par la synchronisation), ses fichiers sont réécrits. Empreinte du dernier
+// contenu écrit par parcelle (localStorage cp-aog-sig) ; à l'activation, l'état actuel sert de point de départ.
+const aogAutoOn = () => { try { return localStorage.getItem('cp-aog-auto') === '1'; } catch (e) { return false; } };
+const aogSig = f => { const t = JSON.stringify([f.rings, f.headland || null, f.guides || []]); let h = 0; for (let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) | 0; return String(h) + ':' + t.length; };
+const aogSigs = () => { try { return JSON.parse(localStorage.getItem('cp-aog-sig') || '{}'); } catch (e) { return {}; } };
+function aogSigSet(f) { const m = aogSigs(); m[f.id] = aogSig(f); try { localStorage.setItem('cp-aog-sig', JSON.stringify(m)); } catch (e) {} }
+function aogAutoSoon() { if (!aogAutoOn()) return; clearTimeout(aogAutoSoon.t); aogAutoSoon.t = setTimeout(() => aogAuto().catch(e => console.warn('AOG auto', e)), 3000); }
+async function aogAuto() {
+  if (!aogAutoOn() || !AOGD.h || aogAuto.busy) return;
+  const hint = $('aogAutoHint');
+  if (await AOGD.h.queryPermission({ mode: 'readwrite' }) !== 'granted') { if (hint) hint.innerHTML = '<b>Mise à jour automatique en attente</b> : Chrome demande de redonner l\'accès au dossier Fields, touchez « Actualiser ».'; return; }
+  aogAuto.busy = true;
+  try {
+    if (!AOGD.names.length) await aogDirList();
+    const sig = aogSigs(), done = [];
+    for (const f of S.fields) {
+      if (!aogDirHas(f)) continue;
+      if (!sig[f.id]) { aogSigSet(f); continue; }
+      if (sig[f.id] !== aogSig(f) && await aogSend(f, true)) done.push(f.name);
+    }
+    if (hint) hint.textContent = done.length ? `Dernière mise à jour automatique : ${done.join(', ')} (${new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}).` : 'Mise à jour automatique active : AgOpenGPS est à jour.';
+    if (done.length) flash(`AgOpenGPS mis à jour automatiquement : ${done.join(', ')}. Si le champ est ouvert dans AOG, fermez-le sans enregistrer puis rouvrez-le.`, 9000);
+  } finally { aogAuto.busy = false; }
+}
+$('aogAuto').checked = aogAutoOn();
+$('aogAuto').onchange = async () => {
+  try { localStorage.setItem('cp-aog-auto', $('aogAuto').checked ? '1' : '0'); } catch (e) {}
+  if (!$('aogAuto').checked) { $('aogAutoHint').textContent = ''; return; }
+  if (!AOGD.h) { $('aogAuto').checked = false; try { localStorage.setItem('cp-aog-auto', '0'); } catch (e) {} return flash('Reliez d\'abord le dossier Fields d\'AgOpenGPS.', 6000); }
+  if (!await aogPerm(true)) return;
+  await aogDirList(); for (const f of S.fields) if (aogDirHas(f)) aogSigSet(f);
+  $('aogAutoHint').textContent = 'Mise à jour automatique active : AgOpenGPS est à jour.';
+  flash('Mise à jour automatique activée sur cet appareil. Les prochaines modifications (contour, tournière, lignes) seront écrites dans AgOpenGPS. Le champ doit être fermé dans AOG à ce moment-là.', 10000);
+};
 async function aogDelete(n) {
   if (!confirm(`Supprimer le champ « ${n} » d'AgOpenGPS ?\\n\\nUne copie est gardée dans le dossier « _supprimes_carto » de Fields.`)) return;
   if (!await aogPerm(true)) return flash('Accès au dossier Fields refusé.');
@@ -2660,7 +2698,7 @@ $('aogDirPick').onclick = async () => {
   if (!/fields/i.test(AOGD.h.name)) flash(`Dossier « ${AOGD.h.name} » relié : vérifiez que c'est bien Documents\\AgOpenGPS\\Fields.`, 7000);
   await hPut('aog-fields', AOGD.h); await aogDirList();
 };
-$('aogDirRefresh').onclick = async () => { if (await aogPerm(true)) aogDirList(); };
+$('aogDirRefresh').onclick = async () => { if (await aogPerm(true)) { await aogDirList(); aogAuto(); } };
 $('aogDirList').addEventListener('click', async e => {
   const up = e.target.closest('[data-aup]'), nw = e.target.closest('[data-anew]'), dl = e.target.closest('[data-adel]');
   try {
@@ -2668,7 +2706,7 @@ $('aogDirList').addEventListener('click', async e => {
     if (dl) await aogDelete(dl.dataset.adel);
   } catch (err) { flash('AgOpenGPS : ' + err.message, 8000); }
 });
-(async () => { try { AOGD.h = await hGet('aog-fields'); await aogDirList(); } catch (e) {} })();
+(async () => { try { AOGD.h = await hGet('aog-fields'); await aogDirList(); aogAutoSoon(); } catch (e) {} })();
 // ---------- Comparer deux cartes côte à côte ----------
 // deux cartes synchronisées (déplacement, zoom), chacune avec sa couche ; sous le pointeur, la valeur des deux couches
 const CMP = { maps: [], layers: [], sync: false };
@@ -2856,7 +2894,7 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('cmp').
 // Boundary.txt dans le repère du champ (Field.txt). Les fichiers remplacent ceux du dossier du champ dans AgOpenGPS.
 CMP.aogEd = false; CMP.aogSel = -1; CMP.aogAdd = null;
 const curField = () => S.field && (S.fields.find(f => f.id === S.field.id) || S.field);
-async function aogSaveField(f) { f.updated = Date.now(); await DB.put('fields', f); const k = S.fields.findIndex(x => x.id === f.id); if (k >= 0) S.fields[k] = f; if (S.field && S.field.id === f.id) S.field = f; aogShow(); }
+async function aogSaveField(f, noAuto) { f.updated = Date.now(); await DB.put('fields', f); const k = S.fields.findIndex(x => x.id === f.id); if (k >= 0) S.fields[k] = f; if (S.field && S.field.id === f.id) S.field = f; aogShow(); if (!noAuto) aogAutoSoon(); }
 function aogSelect(i) {
   CMP.aogSel = i; CMP.maps.forEach(m => m.getLayer('aog-line') && m.setPaintProperty('aog-line', 'line-width', ['case', ['==', ['get', 'gi'], i], 6, 2.5]));
   $('aogList').querySelectorAll('tr[data-ai]').forEach(tr => tr.classList.toggle('on', +tr.dataset.ai === i));
