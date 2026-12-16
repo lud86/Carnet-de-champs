@@ -413,7 +413,7 @@ th{font-weight:600;color:var(--mute)}
           </div>
           <div class="scroll" id="sampleList"></div>
         </div>
-        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-16-18</p>
+        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-16-19</p>
       </div>
     </section>
 
@@ -465,6 +465,30 @@ th{font-weight:600;color:var(--mute)}
     <section class="tab" id="tab-modulation">
       <div id="pcNoField" class="empty">Sélectionnez d'abord une parcelle.</div>
       <div id="pcBody" hidden>
+        <h2>Moduler à partir d'une carte</h2>
+        <p class="hint">N'importe quelle carte de la parcelle : rendement, biomasse, dose INN ou Farmstar, analyses de sol, résistivité, relief, image satellite, potentiel…</p>
+        <div class="row">
+          <div style="flex:3 1 220px"><label for="mmSrc">Carte</label><select id="mmSrc"></select></div>
+          <div><label for="mmType">Produit</label><select id="mmType"><option value="N">Azote (kg N/ha)</option><option value="SG">Semis (grains/ha)</option><option value="SK">Semis ou engrais (kg/ha)</option><option value="X">Autre…</option></select></div>
+          <div id="mmUnitW" hidden><label for="mmUnit">Unité</label><input type="text" id="mmUnit" value="L/ha" style="width:90px"></div>
+        </div>
+        <div class="row">
+          <div><label for="mmMeth">Méthode</label><select id="mmMeth"><option value="lin">Dose qui suit la carte</option><option value="zones">Zones (doses à saisir)</option></select></div>
+          <div id="mmKW" hidden><label for="mmK">Zones</label><select id="mmK"><option>2</option><option selected>3</option><option>4</option><option>5</option></select></div>
+        </div>
+        <div id="mmLin">
+          <div class="row">
+            <div><label for="mmVlo">Valeur basse de la carte</label><input type="number" id="mmVlo" step="any"></div>
+            <div><label for="mmDlo">→ dose</label><input type="number" id="mmDlo" step="any"></div>
+          </div>
+          <div class="row">
+            <div><label for="mmVhi">Valeur haute de la carte</label><input type="number" id="mmVhi" step="any"></div>
+            <div><label for="mmDhi">→ dose</label><input type="number" id="mmDhi" step="any"></div>
+            <div><label for="mmStep">Arrondi de dose</label><input type="number" id="mmStep" value="5" step="any"></div>
+          </div>
+          <p class="hint" id="mmHint">Entre les deux valeurs, la dose varie en ligne droite ; au-delà, elle reste à la dose basse ou haute. Pour une carte de dose (INN, Farmstar…), les doses reprennent les valeurs de la carte.</p>
+        </div>
+        <button class="btn" id="btnMm">Créer la modulation</button>
         <h2>Proposer une modulation à partir de l'historique</h2>
         <p class="hint">La plateforme calcule le potentiel de chaque endroit de la parcelle à partir de vos cartes passées (rendements de toutes les années, ramenés à la moyenne de la parcelle, et NDVI si vous le cochez). Elle repère les zones fortes, faibles et instables, puis propose des doses adaptées à la culture choisie.</p>
         <div class="row">
@@ -582,7 +606,7 @@ th{font-weight:600;color:var(--mute)}
 <script src="lib/proj4.js"></script>
 <script src="lib/shp.min.js"></script>
 <script src="lib/jszip.min.js"></script>
-<script src="core.js?v=2026-12-16-18"></script>
-<script src="app.js?v=2026-12-16-18"></script>
+<script src="core.js?v=2026-12-16-19"></script>
+<script src="app.js?v=2026-12-16-19"></script>
 </body>
 </html>

@@ -3790,6 +3790,74 @@ function gridOpen(t) {
   $('cmpZone').innerHTML = `<b>${esc(t.name)}</b> · ${t.rows * t.cols} carrés<div class="scroll"><table><tr><th>Carré</th><th>Valeur (${esc(u)})</th><th>Note</th><th>${A ? esc(A.label) : ''}</th><th>${B ? esc(B.label) : ''}</th></tr>${t.cells.map(c => `<tr><td><b>${c.name}</b></td><td>${Number.isFinite(c.value) ? fmt(c.value, 0) : '–'}</td><td>${esc(c.note || '')}</td><td>${mean(A, c.ring)}</td><td>${mean(B, c.ring)}</td></tr>`).join('')}</table></div>`;
   void g;
 }
+// ---------- Moduler à partir de n'importe quelle carte de la parcelle ----------
+// « Dose qui suit la carte » : dose linéaire entre deux valeurs de la carte (bornée), arrondie, au plus 15 niveaux
+// (devenus des zones) ; carte de dose (INN, Farmstar, dose azote) : doses = valeurs de la carte. « Zones » : k classes
+// (k-means, lissées) ou une zone par classe pour une carte par classes (type de sol, zones), doses à saisir.
+const MM_U = { N: 'kg N/ha', SG: 'grains/ha', SK: 'kg/ha' };
+const mmLayer = () => (S.mmL || []).find(l => l.id === $('mmSrc').value);
+const mmIsDose = l => l && /dose|farmstar|modulation/i.test(l.label) && !l.app;
+function mmFill() {
+  const L = layersOfField(); S.mmL = L; const prev = $('mmSrc').value;
+  $('mmSrc').innerHTML = L.length ? layerOptions(L) : '<option value="">Aucune carte pour cette parcelle</option>';
+  if (L.some(l => l.id === prev)) $('mmSrc').value = prev;
+  else { const d = L.find(mmIsDose) || L.find(l => l.kind === 'yield') || L[0]; if (d) $('mmSrc').value = d.id; }
+  const key = S.field.id + '|' + $('mmSrc').value; if (S.mmKey !== key) { S.mmKey = key; mmPrefill(); } // ne pas effacer une saisie en cours
+}
+function mmPrefill() {
+  const l = mmLayer(); if (!l) return;
+  const cat = !!l.defs; $('mmMeth').disabled = cat; if (cat) $('mmMeth').value = 'zones';
+  $('mmLin').hidden = $('mmMeth').value !== 'lin'; $('mmKW').hidden = $('mmMeth').value !== 'zones' || cat;
+  if (cat) return;
+  const d = C.describe(Float32Array.from(l.grid, (v, k) => S.mask[k] ? v : NaN)); if (!d.n) return;
+  const r = v => +v.toFixed(Math.max(0, l.d ?? 2));
+  $('mmVlo').value = r(d.p5); $('mmVhi').value = r(d.p95);
+  if (mmIsDose(l)) { $('mmDlo').value = Math.round(d.p5); $('mmDhi').value = Math.round(d.p95); if (/kg N/i.test(l.label)) $('mmType').value = 'N'; }
+  else { $('mmDlo').value = ''; $('mmDhi').value = ''; }
+  $('mmStep').value = { N: 5, SG: 5000, SK: 5, X: 1 }[$('mmType').value];
+}
+$('mmSrc').onchange = () => { S.mmKey = S.field.id + '|' + $('mmSrc').value; mmPrefill(); };
+$('mmMeth').onchange = mmPrefill;
+$('mmType').onchange = () => { $('mmUnitW').hidden = $('mmType').value !== 'X'; $('mmStep').value = { N: 5, SG: 5000, SK: 5, X: 1 }[$('mmType').value]; };
+$('btnMm').onclick = async () => {
+  const l = mmLayer(); if (!l) return flash('Choisissez une carte.');
+  const type = $('mmType').value, unit = type === 'X' ? ($('mmUnit').value.trim() || 'u/ha') : MM_U[type], g = S.g, n = S.mask.length;
+  const grid = Float32Array.from(l.grid, (v, k) => S.mask[k] ? v : NaN);
+  let cls = new Int16Array(n), defs = [], dz = {}, ref;
+  if (l.defs) { // carte par classes : une zone par classe présente
+    const present = l.defs.filter(d => grid.some(v => v === d.id));
+    for (let k = 0; k < n; k++) if (S.mask[k]) { const i = present.findIndex(d => d.id === grid[k]); cls[k] = i + 1; }
+    cls = C.fillGaps(cls, S.mask, g); defs = present.map((d, i) => ({ id: i + 1, name: d.name, color: d.color }));
+  } else if ($('mmMeth').value === 'zones') {
+    const k = +$('mmK').value, centers = C.kmeans1d(Array.from(grid).filter(Number.isFinite), k);
+    if (centers.length < k) return flash('Pas assez de valeurs sur cette carte pour faire ces zones.');
+    cls = C.fillGaps(C.majorityFilter(C.classify(grid, S.mask, centers), g, 2), S.mask, g);
+    const st = C.zoneStats(cls, grid, g, S.mask);
+    defs = centers.map((c, i) => ({ id: i + 1, name: `Zone ${i + 1} · ${fmt(st[i + 1] ? st[i + 1].mean : c, l.d ?? 1)}`, color: C.classColor(i + 1, k) }));
+  } else {
+    const v0 = +$('mmVlo').value, v1 = +$('mmVhi').value, d0 = +$('mmDlo').value, d1 = +$('mmDhi').value, step0 = Math.max(1e-6, +$('mmStep').value || 1);
+    if (![v0, v1, d0, d1].every(Number.isFinite) || $('mmDlo').value === '' || $('mmDhi').value === '' || v0 === v1) return flash('Indiquez les deux valeurs de la carte et la dose pour chacune.', 6000);
+    const doseOf = v => { const t = Math.max(0, Math.min(1, (v - v0) / (v1 - v0))); return d0 + (d1 - d0) * t; };
+    // trous de la carte : dose moyenne ; quelques cellules isolées lissées (3 × 3)
+    const sm = new Float32Array(n).fill(NaN);
+    for (let j = 0; j < g.ny; j++) for (let i = 0; i < g.nx; i++) { const k = j * g.nx + i; if (!S.mask[k]) continue; let s = 0, c = 0; for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) { const ii = i + di, jj = j + dj; if (ii < 0 || jj < 0 || ii >= g.nx || jj >= g.ny) continue; const v = grid[jj * g.nx + ii]; if (Number.isFinite(v)) { s += v; c++; } } sm[k] = c ? s / c : NaN; }
+    const mean = C.describe(sm).mean; ref = doseOf(mean);
+    let st = step0, levels, dose = new Float32Array(n).fill(NaN);
+    for (;;) { for (let k = 0; k < n; k++) if (S.mask[k]) dose[k] = Math.max(0, Math.round(doseOf(Number.isFinite(sm[k]) ? sm[k] : mean) / st) * st); levels = [...new Set(Array.from(dose).filter(Number.isFinite))].sort((a, b) => a - b); if (levels.length <= 15) break; st *= 2; }
+    for (let k = 0; k < n; k++) if (S.mask[k]) cls[k] = levels.indexOf(dose[k]) + 1;
+    cls = C.fillGaps(C.majorityFilter(cls, g, 1), S.mask, g);
+    defs = levels.map((v, i) => ({ id: i + 1, name: `${fmt(v, 0)} ${unit}`, color: C.relColor(levels.length > 1 ? i / (levels.length - 1) : 0.5) }));
+    levels.forEach((v, i) => dz[i + 1] = v);
+  }
+  S.zones = { fieldId: S.field.id, src: l.id, srcLabel: l.label, base: cls, defs, drawn: [] };
+  await saveZones();
+  const r = rxState(); r.type = type; if (type === 'X') r.unit = unit; r.doses = dz;
+  const vals = Object.values(dz); r.def = vals.length ? Math.round(ref ?? vals.reduce((a, b) => a + b, 0) / vals.length) : (r.def || 0);
+  r.min = 0; r.max = vals.length ? Math.max(...vals) * 1.5 : Math.max(r.max || 0, r.def * 2); r.name = r.name || '';
+  await saveRx(); showZones(); renderZones(); renderRx();
+  const b = $('mBody'); if (b && !b.hidden) b.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  flash(vals.length ? `Modulation créée depuis « ${l.label} » : ${defs.length} niveau(x) de dose. Ajustez si besoin, puis exportez.` : `${defs.length} zones créées depuis « ${l.label} » : saisissez la dose de chacune ci-dessous.`, 7000);
+};
 // ---------- Modulation ----------
 const RXU = { N: 'kg N/ha', SG: 'grains/ha', SK: 'kg/ha' };
 const rxUnit = () => $('rxType').value === 'X' ? ($('rxUnit').value || 'u/ha') : RXU[$('rxType').value];
@@ -4001,6 +4069,7 @@ function renderPreco() {
   const has = !!S.field;
   $('pcNoField').hidden = has; $('pcBody').hidden = !has;
   if (!has) return;
+  mmFill();
   const L = pcHistory(), prev = S.pcSel && S.pcSel.field === S.field.id ? S.pcSel.ids : null;
   $('pcLayers').innerHTML = L.length ? L.map(l => `<label class="chk"><input type="checkbox" data-pc="${esc(l.id)}" ${(prev ? prev.has(l.id) : l.def) ? 'checked' : ''}> ${esc(l.label)}</label>`).join('')
     : '<div class="empty">Aucun historique pour cette parcelle : importez des cartes de rendement (onglet Rendement) ou calculez un NDVI moyen (onglet Satellite).</div>';

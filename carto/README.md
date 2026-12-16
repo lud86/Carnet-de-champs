@@ -129,3 +129,7 @@ Onglet Cartes, « Importer des analyses de sol (.zip) » (ou import d'un fichier
 ## Cartes de valeurs importées (résistivité…)
 
 Même bouton (ou import d'un fichier) : shapefile de polygones issus d'une image (colonne DN, ou une seule valeur numérique), reprojeté avec son .prj (Lambert 93 accepté), un fichier par couche. DN 0 = classe la plus basse (paliers 0, 17, 29…, pixels isolés à 0 au milieu des mesures), reportée dans le contour des parcelles seulement. Reporté sur la grille de chaque parcelle recouverte (au moins 10 %), report limité à l'emprise de chaque polygone (milliers de petits polygones). meta `vmap|parcelle|lot`, groupe au nom du fichier dans Cartes et Comparer. Résistivité Géocarta : « Résistivité voie N (indice, a–b Ω·m) » d'après le nom du fichier ; les valeurs sont l'indice 0–255 de l'image, pas des Ω·m.
+
+## Moduler à partir d'une carte
+
+Onglet Modulation, en tête : « Carte » = toutes les cartes de la parcelle (rendements, biomasses, doses INN / Farmstar, analyses de sol, résistivité, relief, images, potentiel, zones). « Dose qui suit la carte » : deux valeurs de la carte (préremplies au 5e et 95e centile) et leur dose, ligne droite bornée, lissage 3 × 3, arrondi (au plus 15 niveaux) ; carte de dose : doses = valeurs de la carte. « Zones » : 2 à 5 classes (k-means lissées), ou une zone par classe pour une carte par classes (type de sol) ; doses à saisir. Le résultat remplace les zones et la modulation de la parcelle (export shapefile / GeoJSON comme avant).
