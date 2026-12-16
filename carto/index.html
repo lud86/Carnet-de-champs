@@ -120,7 +120,7 @@ th{font-weight:600;color:var(--mute)}
   <button class="btn small" id="btnTools" title="Une carte : zone, périmètre d'isolement, passages d'enrouleur et de pulvérisateur">Tracés</button>
 </header>
 <div id="cmp" hidden>
-  <div class="cmp-head"><b id="cmpTitle">Comparer deux cartes</b><span class="row" style="margin:0;gap:6px;flex-wrap:wrap;justify-content:flex-end"><button class="btn small ghost" id="cmpDraw">Dessiner une zone</button><button class="btn small" id="cmpDrawOk" hidden>Terminer la zone</button><button class="btn small ghost" id="cmpDrawClear" hidden>Effacer</button><button class="btn small ghost" id="cmpSave" hidden>Enregistrer la zone</button><select id="cmpTrials" aria-label="Zones enregistrées" style="width:auto;min-height:34px;font-size:14px" hidden></select><button class="btn small ghost" id="cmpGridBtn">Grille d'essai</button><button class="btn small ghost" id="cmpAogEdBtn">AgOpenGPS</button><button class="btn small ghost" id="cmpIsoBtn">Périmètre</button><button class="btn small ghost" id="cmpIrrBtn">Irrigation</button><button class="btn small ghost" id="cmpSprBtn">Pulvérisateur</button><button class="btn small ghost" id="cmpAog" title="Lignes de guidage AgOpenGPS">Lignes AOG</button><button class="btn small ghost" id="cmpClose">Fermer</button></span></div>
+  <div class="cmp-head"><b id="cmpTitle">Comparer deux cartes</b><span class="row" style="margin:0;gap:6px;flex-wrap:wrap;justify-content:flex-end"><button class="btn small ghost" id="cmpDraw">Dessiner une zone</button><button class="btn small" id="cmpDrawOk" hidden>Terminer la zone</button><button class="btn small ghost" id="cmpDrawClear" hidden>Effacer</button><button class="btn small ghost" id="cmpSave" hidden>Enregistrer la zone</button><button class="btn small ghost" id="cmpNewField" hidden>Nouvelle parcelle</button><select id="cmpTrials" aria-label="Zones enregistrées" style="width:auto;min-height:34px;font-size:14px" hidden></select><button class="btn small ghost" id="cmpGridBtn">Grille d'essai</button><button class="btn small ghost" id="cmpAogEdBtn">AgOpenGPS</button><button class="btn small ghost" id="cmpIsoBtn">Périmètre</button><button class="btn small ghost" id="cmpIrrBtn">Irrigation</button><button class="btn small ghost" id="cmpSprBtn">Pulvérisateur</button><button class="btn small ghost" id="cmpAog" title="Lignes de guidage AgOpenGPS">Lignes AOG</button><button class="btn small ghost" id="cmpClose">Fermer</button></span></div>
   <div class="cmp-panes">
     <div class="cmp-pane"><select id="cmpSelA" aria-label="Carte de gauche"></select><div class="cmp-map" id="cmpMapA"></div><div class="cmp-leg" id="cmpLegA"></div></div>
     <div class="cmp-pane"><select id="cmpSelB" aria-label="Carte de droite"></select><div class="cmp-map" id="cmpMapB"></div><div class="cmp-leg" id="cmpLegB"></div></div>
@@ -225,6 +225,10 @@ th{font-weight:600;color:var(--mute)}
         <span class="btn ghost file">Fichier (.zip, .kml, .geojson)<input type="file" id="inFile" accept=".zip,.kml,.geojson,.json"></span>
       </div>
       <label class="chk"><input type="checkbox" id="optCov"> Importer aussi la couverture des sections (Sections.txt)</label>
+      <h2>Champs d'AgOpenGPS</h2>
+      <p class="hint" id="aogDirHint">Reliez le dossier <b>Fields</b> d'AgOpenGPS (PC ou tablette, Chrome ou Edge) pour y créer, mettre à jour ou supprimer des champs. Sur téléphone, « Télécharger pour AgOpenGPS » donne un .zip du champ à décompresser dans Fields.</p>
+      <div class="row"><button class="btn ghost" id="aogDirPick">Relier le dossier Fields</button><button class="btn ghost" id="aogDirRefresh" hidden>Actualiser</button></div>
+      <div id="aogDirList"></div>
       <h2>Toutes les parcelles</h2>
       <input type="text" id="fieldSearch" placeholder="Rechercher une parcelle">
       <div class="list" id="fieldList"></div>
@@ -407,7 +411,7 @@ th{font-weight:600;color:var(--mute)}
           </div>
           <div class="scroll" id="sampleList"></div>
         </div>
-        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-16-9</p>
+        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-16-10</p>
       </div>
     </section>
 
@@ -574,7 +578,7 @@ th{font-weight:600;color:var(--mute)}
 <script src="lib/proj4.js"></script>
 <script src="lib/shp.min.js"></script>
 <script src="lib/jszip.min.js"></script>
-<script src="core.js?v=2026-12-16-9"></script>
-<script src="app.js?v=2026-12-16-9"></script>
+<script src="core.js?v=2026-12-16-10"></script>
+<script src="app.js?v=2026-12-16-10"></script>
 </body>
 </html>
