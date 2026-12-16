@@ -88,6 +88,7 @@ th{font-weight:600;color:var(--mute)}
 @media(prefers-reduced-motion:no-preference){.bar i{transition:width .3s}}
   #cmp{position:fixed;inset:0;z-index:50;background:var(--bg);display:flex;flex-direction:column;overflow-y:auto}
   #cmp[hidden],#cmp [hidden]{display:none!important}
+  .grtab td{vertical-align:top;padding:4px;border:1px solid var(--line);min-width:120px}.grtab td.on{outline:3px solid #facc15}.grtab input{display:block;width:100%;margin-top:4px;min-height:34px}
   #cmp.single .cmp-panes{grid-template-columns:1fr}#cmp.single .cmp-pane+.cmp-pane{display:none}
   .cmp-head{position:sticky;top:0;z-index:2;background:var(--bg);display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;border-bottom:1px solid var(--line)}
   .cmp-panes{flex:none;display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:6px}
@@ -118,12 +119,26 @@ th{font-weight:600;color:var(--mute)}
   <button class="btn small" id="btnTools" title="Une carte : zone, périmètre d'isolement, passages d'enrouleur et de pulvérisateur">Tracés</button>
 </header>
 <div id="cmp" hidden>
-  <div class="cmp-head"><b id="cmpTitle">Comparer deux cartes</b><span class="row" style="margin:0;gap:6px;flex-wrap:wrap;justify-content:flex-end"><button class="btn small ghost" id="cmpDraw">Dessiner une zone</button><button class="btn small" id="cmpDrawOk" hidden>Terminer la zone</button><button class="btn small ghost" id="cmpDrawClear" hidden>Effacer</button><button class="btn small ghost" id="cmpSave" hidden>Enregistrer la zone</button><select id="cmpTrials" aria-label="Zones enregistrées" style="width:auto;min-height:34px;font-size:14px" hidden></select><button class="btn small ghost" id="cmpIsoBtn">Périmètre</button><button class="btn small ghost" id="cmpIrrBtn">Irrigation</button><button class="btn small ghost" id="cmpSprBtn">Pulvérisateur</button><button class="btn small ghost" id="cmpClose">Fermer</button></span></div>
+  <div class="cmp-head"><b id="cmpTitle">Comparer deux cartes</b><span class="row" style="margin:0;gap:6px;flex-wrap:wrap;justify-content:flex-end"><button class="btn small ghost" id="cmpDraw">Dessiner une zone</button><button class="btn small" id="cmpDrawOk" hidden>Terminer la zone</button><button class="btn small ghost" id="cmpDrawClear" hidden>Effacer</button><button class="btn small ghost" id="cmpSave" hidden>Enregistrer la zone</button><select id="cmpTrials" aria-label="Zones enregistrées" style="width:auto;min-height:34px;font-size:14px" hidden></select><button class="btn small ghost" id="cmpGridBtn">Grille d'essai</button><button class="btn small ghost" id="cmpIsoBtn">Périmètre</button><button class="btn small ghost" id="cmpIrrBtn">Irrigation</button><button class="btn small ghost" id="cmpSprBtn">Pulvérisateur</button><button class="btn small ghost" id="cmpClose">Fermer</button></span></div>
   <div class="cmp-panes">
     <div class="cmp-pane"><select id="cmpSelA" aria-label="Carte de gauche"></select><div class="cmp-map" id="cmpMapA"></div><div class="cmp-leg" id="cmpLegA"></div></div>
     <div class="cmp-pane"><select id="cmpSelB" aria-label="Carte de droite"></select><div class="cmp-map" id="cmpMapB"></div><div class="cmp-leg" id="cmpLegB"></div></div>
   </div>
   <div class="cmp-zone" id="cmpZone" hidden></div>
+  <div class="cmp-zone" id="cmpGridBox" hidden>
+    <div class="row" style="margin:0;align-items:flex-end;gap:8px;flex-wrap:wrap">
+      <div style="flex:0 0 auto"><label for="grRows" style="margin-top:0">Lignes</label><input type="number" id="grRows" value="2" min="1" max="26" step="1" style="width:70px"></div>
+      <div style="flex:0 0 auto"><label for="grCols" style="margin-top:0">Colonnes</label><input type="number" id="grCols" value="3" min="1" max="50" step="1" style="width:70px"></div>
+      <div style="flex:0 0 auto"><label for="grW" style="margin-top:0">Largeur d'un carré (m)</label><input type="number" id="grW" value="24" min="1" max="1000" step="1" style="width:90px"></div>
+      <div style="flex:0 0 auto"><label for="grL" style="margin-top:0">Longueur d'un carré (m)</label><input type="number" id="grL" value="50" min="1" max="2000" step="1" style="width:90px"></div>
+      <div style="flex:0 0 auto"><label for="grGap" style="margin-top:0">Allée entre carrés (m)</label><input type="number" id="grGap" value="0" min="0" max="200" step="1" style="width:80px"></div>
+      <div style="flex:1 1 200px"><label for="grAxis" style="margin-top:0">Orientation</label><select id="grAxis"></select></div>
+      <div style="flex:0 0 auto"><label for="grType" style="margin-top:0">Ce que l'on teste</label><select id="grType"><option value="N">Engrais azoté (kg N/ha)</option><option value="SK">Engrais ou produit (kg/ha)</option><option value="SG">Densité de semis (grains/ha)</option><option value="X">Autre…</option></select></div>
+      <div style="flex:0 0 auto" id="grUnitW" hidden><label for="grUnit" style="margin-top:0">Unité</label><input type="text" id="grUnit" placeholder="L/ha" style="width:90px"></div>
+    </div>
+    <div class="row" style="margin:6px 0 0;gap:6px;flex-wrap:wrap"><button class="btn small" id="grPlace">Placer sur la carte</button><button class="btn small ghost" id="grSave">Enregistrer</button><button class="btn small ghost" id="grRx">Mettre dans la modulation</button><button class="btn small ghost" id="grShp">Exporter (shapefile)</button><button class="btn small ghost" id="grOff">Retirer</button></div>
+    <div id="grRes"></div>
+  </div>
   <div class="cmp-zone" id="cmpIrrBox" hidden>
     <div class="row" style="margin:0;align-items:flex-end;gap:8px;flex-wrap:wrap">
       <div style="flex:0 0 auto"><label for="irrD" style="margin-top:0">Distance à la bordure (m)</label><input type="number" id="irrD" value="36" min="0" max="200" step="1" style="width:110px"></div>
@@ -379,7 +394,7 @@ th{font-weight:600;color:var(--mute)}
           </div>
           <div class="scroll" id="sampleList"></div>
         </div>
-        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-16-5</p>
+        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-16-6</p>
       </div>
     </section>
 
@@ -546,7 +561,7 @@ th{font-weight:600;color:var(--mute)}
 <script src="lib/proj4.js"></script>
 <script src="lib/shp.min.js"></script>
 <script src="lib/jszip.min.js"></script>
-<script src="core.js?v=2026-12-16-5"></script>
-<script src="app.js?v=2026-12-16-5"></script>
+<script src="core.js?v=2026-12-16-6"></script>
+<script src="app.js?v=2026-12-16-6"></script>
 </body>
 </html>

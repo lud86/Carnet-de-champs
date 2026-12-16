@@ -2622,13 +2622,21 @@ function cmpMap(el) {
     m.addLayer({ id: 'iso-pline', type: 'line', source: 'iso', filter: ['==', ['get', 'k'], 'p'], paint: { 'line-color': ['get', 'c'], 'line-width': 2.5 } });
     m.addLayer({ id: 'iso-buf', type: 'line', source: 'iso', filter: ['==', ['get', 'k'], 'b'], paint: { 'line-color': '#dc2626', 'line-width': 2.5, 'line-dasharray': [3, 2] } });
     if (CMP.iso) m.getSource('iso').setData(CMP.iso);
+    m.addSource('grid', { type: 'geojson', data: EMPTY });
+    m.addLayer({ id: 'grid-fill', type: 'fill', source: 'grid', paint: { 'fill-color': ['get', 'col'], 'fill-opacity': 0.55 } });
+    m.addLayer({ id: 'grid-line', type: 'line', source: 'grid', paint: { 'line-color': ['case', ['==', ['get', 'sel'], 1], '#facc15', '#111827'], 'line-width': ['case', ['==', ['get', 'sel'], 1], 4, 1.5] } });
+    if (CMP.grid) gridShow();
     m.addSource('pt', { type: 'geojson', data: EMPTY });
     m.addLayer({ id: 'pt', type: 'circle', source: 'pt', paint: { 'circle-radius': 7, 'circle-color': 'rgba(0,0,0,0)', 'circle-stroke-color': '#111', 'circle-stroke-width': 2.5 } });
     cmpRender(CMP.maps.indexOf(m));
   });
   m.on('move', () => { if (CMP.sync) return; CMP.sync = true; const o = CMP.maps.find(x => x !== m); if (o) o.jumpTo({ center: m.getCenter(), zoom: m.getZoom(), bearing: m.getBearing() }); CMP.sync = false; });
   m.on('mousemove', e => { CMP.pending = e.lngLat; if (!CMP.raf) CMP.raf = requestAnimationFrame(() => { CMP.raf = 0; cmpProbe(CMP.pending); }); });
-  m.on('click', e => { if (CMP.drawing) { CMP.zone.push([e.lngLat.lng, e.lngLat.lat]); cmpZoneShow(); return; } cmpProbe(e.lngLat); });
+  m.on('click', e => {
+    if (CMP.gridPlacing) { gridPlaceAt(e.lngLat); return; }
+    if (CMP.drawing) { CMP.zone.push([e.lngLat.lng, e.lngLat.lat]); cmpZoneShow(); return; }
+    if (CMP.grid && CMP.mode === 'tools' && m.getLayer('grid-fill')) { const f = m.queryRenderedFeatures(e.point, { layers: ['grid-fill'] })[0]; if (f) { gridPick(f.properties.i); return; } }
+    cmpProbe(e.lngLat); });
   m.on('dblclick', e => { if (CMP.drawing) { e.preventDefault(); cmpZoneEnd(); } });
   return m;
 }
@@ -2637,8 +2645,8 @@ function cmpOpen(mode) {
   if (!S.field) return flash("Choisissez d'abord une parcelle.");
   const one = mode === 'tools'; CMP.mode = mode;
   $('cmp').classList.toggle('single', one);
-  ['cmpIsoBtn', 'cmpIrrBtn', 'cmpSprBtn'].forEach(id => $(id).hidden = !one);
-  if (!one) ['cmpIrrBox', 'cmpSprBox', 'cmpIsoBox'].forEach(id => $(id).hidden = true);
+  ['cmpIsoBtn', 'cmpIrrBtn', 'cmpSprBtn', 'cmpGridBtn'].forEach(id => $(id).hidden = !one);
+  if (!one) ['cmpIrrBox', 'cmpSprBox', 'cmpIsoBox', 'cmpGridBox'].forEach(id => $(id).hidden = true);
   CMP.layers = cmpLayers(); CMP.last = null;
   // sans carte calculée, on ouvre quand même (photo aérienne) : utile pour dessiner une zone ou vérifier un isolement
   const opts = CMP.layers.length ? layerOptions(CMP.layers) : '<option value="">Photo aérienne seule</option>';
@@ -2700,9 +2708,9 @@ $('cmpDraw').onclick = () => {
 };
 $('cmpDrawOk').onclick = cmpZoneEnd;
 $('cmpDrawClear').onclick = () => { $('cmpSave').hidden = true; if ($('cmpTrials').value) $('cmpTrials').value = ''; CMP.drawing = false; CMP.zone = []; $('cmpDraw').classList.remove('on'); $('cmpDrawOk').hidden = true; $('cmpDrawClear').hidden = true; $('cmpZone').hidden = true; CMP.maps.forEach(m => m.doubleClickZoom.enable()); cmpZoneShow(); };
-$('cmpSelA').onchange = () => { cmpRender(0); if (CMP.last) cmpProbe(CMP.last); if (!CMP.drawing && CMP.zone.length >= 3) cmpZoneStats(); };
-$('cmpSelB').onchange = () => { cmpRender(1); if (CMP.last) cmpProbe(CMP.last); if (!CMP.drawing && CMP.zone.length >= 3) cmpZoneStats(); };
-$('cmpClose').onclick = () => { $('irrOff').click(); $('sprOff').click(); $('cmpIsoOff').click(); $('cmpDrawClear').click(); $('cmp').hidden = true; CMP.maps.forEach(m => m.remove()); CMP.maps = []; };
+$('cmpSelA').onchange = () => { cmpRender(0); if (CMP.last) cmpProbe(CMP.last); if (!CMP.drawing && CMP.zone.length >= 3) cmpZoneStats(); if (CMP.grid && CMP.mode === 'cmp') gridOpen(CMP.grid); };
+$('cmpSelB').onchange = () => { cmpRender(1); if (CMP.last) cmpProbe(CMP.last); if (!CMP.drawing && CMP.zone.length >= 3) cmpZoneStats(); if (CMP.grid && CMP.mode === 'cmp') gridOpen(CMP.grid); };
+$('cmpClose').onclick = () => { $('grOff').click(); $('irrOff').click(); $('sprOff').click(); $('cmpIsoOff').click(); $('cmpDrawClear').click(); $('cmp').hidden = true; CMP.maps.forEach(m => m.remove()); CMP.maps = []; };
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('cmp').hidden) $('cmpClose').click(); });
 
 
@@ -3146,6 +3154,16 @@ function ringMean(grid, ring) {
 // une bande ou zone d'essai devient une zone dessinée de la modulation, avec sa dose
 async function trialToRx(t) {
   if (!S.zones) S.zones = { fieldId: S.field.id, base: new Int16Array(S.g.nx * S.g.ny), defs: [], drawn: [] };
+  if (t.kind === 'grille') { // un carré = une zone dessinée avec sa valeur ; la modulation prend le type de l'essai
+    const rx = rxState(); rx.type = t.type; if (t.type === 'X' && t.unit) rx.unit = t.unit;
+    for (const c of t.cells) {
+      const key = t.id + '#' + c.name; let def = S.zones.defs.find(d => d.trial === key);
+      if (!def) { def = { id: Math.max(99, ...S.zones.defs.map(d => d.id)) + 1, name: `${t.name} · ${c.name}`, color: [142, 68, 173], trial: key }; S.zones.defs.push(def); }
+      S.zones.drawn = S.zones.drawn.filter(x => x.target !== def.id).concat([{ target: def.id, rings: [c.ring] }]);
+      if (Number.isFinite(c.value)) rx.doses[def.id] = c.value;
+    }
+    await saveZones(); await saveRx(); return;
+  }
   let def = S.zones.defs.find(d => d.trial === t.id);
   if (!def) { def = { id: Math.max(99, ...S.zones.defs.map(d => d.id)) + 1, name: t.name, color: [142, 68, 173], trial: t.id }; S.zones.defs.push(def); S.zones.drawn.push({ target: def.id, rings: [t.ring] }); }
   await saveZones();
@@ -3171,7 +3189,7 @@ async function stripDone(A, B) {
 }
 function renderTrials() {
   const L = fieldTrials(); if (!$('trList')) return;
-  $('trList').innerHTML = L.length ? `<div class="scroll"><table><thead><tr><th>Bande ou zone</th><th>Campagne</th><th>Dose</th><th></th></tr></thead><tbody>${L.map(t => `<tr><td>${esc(t.name)}</td><td>${t.camp ? (t.camp - 1) + '–' + t.camp : ''}</td><td>${Number.isFinite(t.dose) ? t.dose + ' kg N' : '–'}</td><td><button class="btn small ghost" data-trx="${esc(t.id)}">Dans la modulation</button> <button class="btn small danger" data-trdel="${esc(t.id)}" aria-label="Supprimer">✕</button></td></tr>`).join('')}</tbody></table></div>` : '';
+  $('trList').innerHTML = L.length ? `<div class="scroll"><table><thead><tr><th>Bande ou zone</th><th>Campagne</th><th>Dose</th><th></th></tr></thead><tbody>${L.map(t => `<tr><td>${esc(t.name)}</td><td>${t.camp ? (t.camp - 1) + '–' + t.camp : ''}</td><td>${t.kind === 'grille' ? `grille ${t.rows}×${t.cols}` : Number.isFinite(t.dose) ? t.dose + ' kg N' : '–'}</td><td><button class="btn small ghost" data-trx="${esc(t.id)}">Dans la modulation</button> <button class="btn small danger" data-trdel="${esc(t.id)}" aria-label="Supprimer">✕</button></td></tr>`).join('')}</tbody></table></div>` : '';
 }
 document.addEventListener('click', async e => {
   const a = e.target.closest('[data-trx]'), d = e.target.closest('[data-trdel]');
@@ -3179,7 +3197,7 @@ document.addEventListener('click', async e => {
   if (d) {
     const t = S.trials.find(x => x.id === d.dataset.trdel); if (!t || !confirm(`Supprimer « ${t.name} » ?`)) return;
     S.trials = S.trials.filter(x => x !== t); await saveTrials();
-    if (S.zones) { const def = S.zones.defs.find(x => x.trial === t.id); if (def) { S.zones.defs = S.zones.defs.filter(x => x !== def); S.zones.drawn = S.zones.drawn.filter(x => x.target !== def.id); await saveZones(); } }
+    if (S.zones) { const ds = S.zones.defs.filter(x => x.trial === t.id || String(x.trial || '').startsWith(t.id + '#')); if (ds.length) { const ids = new Set(ds.map(x => x.id)); S.zones.defs = S.zones.defs.filter(x => !ids.has(x.id)); S.zones.drawn = S.zones.drawn.filter(x => !ids.has(x.target)); await saveZones(); } }
     showZones(); renderZones(); renderRx();
   }
 });
@@ -3197,10 +3215,134 @@ $('cmpSave').onclick = async () => {
 };
 $('cmpTrials').onchange = () => {
   const t = S.trials.find(x => x.id === $('cmpTrials').value); if (!t) return;
+  if (t.kind === 'grille') { $('cmpDrawClear').click(); $('cmpTrials').value = t.id; gridOpen(t); return; }
+  if (CMP.grid) { CMP.grid = null; gridShow(); }
   CMP.drawing = false; CMP.zone = t.ring.slice(0, -1); $('cmpDraw').classList.remove('on'); $('cmpDrawOk').hidden = true; $('cmpDrawClear').hidden = false;
   cmpZoneShow(); cmpZoneStats();
   const h = $('cmpZone').querySelector('b'); if (h) h.textContent = h.textContent.replace('Zone dessinée', t.name);
 };
+// ---------- Grille d'essai (écran Tracés) ----------
+// lignes × colonnes de rectangles (largeur × longueur, allée entre carrés), orientés sur une bordure ou un axe,
+// placés d'un toucher sur la carte ; une valeur (dose d'engrais, densité de semis…) et une note par carré.
+// Enregistrée avec les zones (meta 'trials', kind 'grille'), envoyable dans la modulation, exportable en shapefile.
+const GRID_T = { N: { label: 'Engrais azoté', unit: 'kg N/ha' }, SK: { label: 'Engrais ou produit', unit: 'kg/ha' }, SG: { label: 'Densité de semis', unit: 'grains/ha' }, X: { label: 'Autre', unit: '' } };
+CMP.grid = null; CMP.gridPlacing = false; CMP.gridSel = -1;
+const gridUnit = G => G.type === 'X' ? (G.unit || 'u/ha') : GRID_T[G.type].unit;
+const gridName = (r, c) => String.fromCharCode(65 + r) + (c + 1);
+function gridAxes() {
+  const { axes } = irrAxes(irrRings(), 'spr', 0);
+  return axes.filter(a => !a.curve).concat([{ ang: Math.PI / 2, label: 'Nord-Sud' }, { ang: 0, label: 'Est-Ouest' }]);
+}
+function gridFillAxes() {
+  const prev = $('grAxis').value; CMP.gridAxes = gridAxes();
+  $('grAxis').innerHTML = CMP.gridAxes.map((a, i) => `<option value="${i}">Longueur ${a.edge ? 'le long de la ' + a.label.charAt(0).toLowerCase() + a.label.slice(1) : a.label === 'Nord-Sud' || a.label === 'Est-Ouest' ? 'orientée ' + a.label : 'sur l\'' + a.label.charAt(0).toLowerCase() + a.label.slice(1)}</option>`).join('');
+  if ([...$('grAxis').options].some(o => o.value === prev)) $('grAxis').value = prev;
+}
+function gridParams() {
+  return { rows: Math.max(1, Math.min(26, Math.round(+$('grRows').value || 2))), cols: Math.max(1, Math.min(50, Math.round(+$('grCols').value || 3))), w: Math.max(1, +$('grW').value || 24), l: Math.max(1, +$('grL').value || 50), gap: Math.max(0, +$('grGap').value || 0), type: $('grType').value, unit: $('grUnit').value.trim() };
+}
+// recalcule les carrés autour du centre (lon/lat), en gardant valeurs et notes des carrés de même nom
+function gridBuild(center, ang, keep) {
+  if (Math.cos(ang) < -1e-6 || (Math.abs(Math.cos(ang)) <= 1e-6 && Math.sin(ang) < 0)) ang += Math.PI; // longueur vers l'est (ou le nord) : A1 en haut à gauche
+  const p = gridParams(), F = irrFrame([[center, center]]), cx = 0, cy = 0, u = [Math.cos(ang), Math.sin(ang)], v = [-u[1], u[0]];
+  const TL = p.cols * p.l + (p.cols - 1) * p.gap, TW = p.rows * p.w + (p.rows - 1) * p.gap, old = new Map(((keep && keep.cells) || []).map(c => [c.name, c]));
+  const cells = [];
+  for (let r = 0; r < p.rows; r++) for (let c = 0; c < p.cols; c++) {
+    const a0 = -TL / 2 + c * (p.l + p.gap), b0 = TW / 2 - r * (p.w + p.gap) - p.w;
+    const pt = (a, b) => F.from([cx + u[0] * a + v[0] * b, cy + u[1] * a + v[1] * b]);
+    const ring = [pt(a0, b0), pt(a0 + p.l, b0), pt(a0 + p.l, b0 + p.w), pt(a0, b0 + p.w), pt(a0, b0)];
+    const name = gridName(r, c), o = old.get(name);
+    cells.push({ name, r, c, ring, value: o ? o.value : null, note: o ? o.note : '' });
+  }
+  return Object.assign({}, keep || {}, p, { center, ang, cells });
+}
+function gridShow() {
+  const G = CMP.grid, feats = [];
+  if (G) {
+    const vals = G.cells.map(c => c.value).filter(Number.isFinite), lo = Math.min(...vals), hi = Math.max(...vals);
+    G.cells.forEach((c, i) => {
+      const col = Number.isFinite(c.value) ? C.relColor(hi > lo ? (c.value - lo) / (hi - lo) : 0.5) : [200, 200, 200];
+      feats.push({ type: 'Feature', id: i, properties: { i, col: `rgb(${col.join(',')})`, sel: i === CMP.gridSel ? 1 : 0 }, geometry: { type: 'Polygon', coordinates: [c.ring] } });
+    });
+  }
+  CMP.maps.forEach(m => m.getSource('grid') && m.getSource('grid').setData({ type: 'FeatureCollection', features: feats }));
+}
+function gridTable() {
+  const G = CMP.grid;
+  if (!G) { $('grRes').innerHTML = ''; return; }
+  const u = gridUnit(G), ha = G.w * G.l / 1e4;
+  let body = '';
+  for (let r = 0; r < G.rows; r++) body += `<tr>${G.cells.filter(c => c.r === r).map(c => { const i = G.cells.indexOf(c); return `<td class="grc${i === CMP.gridSel ? ' on' : ''}" data-gi="${i}"><b>${c.name}</b><input type="number" inputmode="decimal" data-gv="${i}" value="${Number.isFinite(c.value) ? c.value : ''}" placeholder="${esc(u)}" aria-label="Valeur ${c.name}"><input type="text" data-gn="${i}" value="${esc(c.note || '')}" placeholder="note (produit, variété…)" aria-label="Note ${c.name}"></td>`; }).join('')}</tr>`;
+  $('grRes').innerHTML = `<p class="hint" style="margin:4px 0">${G.rows * G.cols} carrés de ${fmt(G.w, 0)} × ${fmt(G.l, 0)} m (${fmt(ha, 2)} ha chacun, ${fmt(ha * G.rows * G.cols, 2)} ha en tout). ${GRID_T[G.type].label} en <b>${esc(u)}</b> : saisissez la valeur de chaque carré. Touchez un carré sur la carte pour le retrouver ici.</p><div class="scroll"><table class="grtab">${body}</table></div>`;
+}
+function gridRedraw() { if (!CMP.grid) return; CMP.grid = gridBuild(CMP.grid.center, CMP.grid.ang, CMP.grid); gridShow(); gridTable(); }
+$('cmpGridBtn').onclick = () => {
+  $('cmpGridBox').hidden = !$('cmpGridBox').hidden;
+  if ($('cmpGridBox').hidden) return;
+  gridFillAxes(); CMP.maps.forEach(m => m.resize());
+  if (!CMP.grid) { CMP.gridPlacing = true; $('cmpRead').textContent = 'Touchez la carte à l\'endroit du centre de la grille.'; }
+};
+$('grPlace').onclick = () => { CMP.gridPlacing = true; $('cmpRead').textContent = 'Touchez la carte à l\'endroit du centre de la grille.'; };
+function gridPlaceAt(ll) {
+  CMP.gridPlacing = false; const ax = (CMP.gridAxes || gridAxes())[+$('grAxis').value || 0];
+  CMP.grid = gridBuild([ll.lng, ll.lat], ax ? ax.ang : 0, CMP.grid); gridShow(); gridTable();
+  $('cmpRead').textContent = 'Grille placée. Touchez « Placer » pour la déplacer.';
+}
+['grRows', 'grCols', 'grW', 'grL', 'grGap'].forEach(id => $(id).onchange = gridRedraw);
+$('grAxis').onchange = () => { if (!CMP.grid) return; const ax = CMP.gridAxes[+$('grAxis').value]; CMP.grid.ang = ax.ang; gridRedraw(); };
+$('grType').onchange = () => { $('grUnitW').hidden = $('grType').value !== 'X'; if (CMP.grid) { CMP.grid.type = $('grType').value; gridTable(); } };
+$('grUnit').onchange = () => { if (CMP.grid) { CMP.grid.unit = $('grUnit').value.trim(); gridTable(); } };
+$('grRes').addEventListener('input', e => {
+  const t = e.target, G = CMP.grid; if (!G) return;
+  if (t.dataset.gv) { const v = parseFloat(String(t.value).replace(',', '.')); G.cells[+t.dataset.gv].value = Number.isFinite(v) ? v : null; gridShow(); }
+  if (t.dataset.gn) G.cells[+t.dataset.gn].note = t.value;
+});
+$('grRes').addEventListener('focusin', e => { const td = e.target.closest('[data-gi]'); if (td) { CMP.gridSel = +td.dataset.gi; $('grRes').querySelectorAll('[data-gi]').forEach(x => x.classList.toggle('on', x === td)); gridShow(); } });
+function gridPick(i) {
+  CMP.gridSel = i; gridShow();
+  const td = $('grRes').querySelector(`[data-gi="${i}"]`); if (!td) return;
+  $('grRes').querySelectorAll('[data-gi]').forEach(x => x.classList.toggle('on', x === td));
+  td.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' }); const inp = td.querySelector('input'); if (inp) inp.focus({ preventScroll: true });
+}
+$('grSave').onclick = async () => {
+  const G = CMP.grid; if (!G) return flash('Placez d\'abord la grille.');
+  const name = prompt('Nom de l\'essai', G.name || `Essai ${GRID_T[G.type].label.toLowerCase()} ${G.rows}×${G.cols}`); if (!name) return;
+  const rec = { id: G.id || 't' + Date.now().toString(36), fieldId: S.field.id, kind: 'grille', name: name.trim(), camp: G.camp || bioCamp(), created: G.created || new Date().toISOString(),
+    rows: G.rows, cols: G.cols, w: G.w, l: G.l, gap: G.gap, type: G.type, unit: G.unit, center: G.center, ang: G.ang, cells: G.cells.map(c => ({ name: c.name, r: c.r, c: c.c, ring: c.ring, value: c.value, note: c.note })) };
+  S.trials = S.trials.filter(t => t.id !== rec.id).concat([rec]); CMP.grid = Object.assign(G, { id: rec.id, name: rec.name, camp: rec.camp, created: rec.created });
+  await saveTrials(); renderCmpTrials(); renderTrials();
+  flash(`« ${rec.name} » enregistré : retrouvez-le dans « Zones enregistrées », par exemple sur la carte de rendement (moyenne par carré).`, 7000);
+};
+$('grRx').onclick = async () => {
+  const G = CMP.grid; if (!G) return flash('Placez d\'abord la grille.');
+  if (!G.id) await $('grSave').onclick(); if (!G.id) return;
+  const t = S.trials.find(x => x.id === G.id); if (!t) return;
+  await trialToRx(t); showZones(); renderZones(); renderRx();
+  flash('Carrés ajoutés à la modulation de la parcelle, chacun avec sa valeur (onglet Modulation).', 6000);
+};
+$('grShp').onclick = async () => {
+  const G = CMP.grid; if (!G) return flash('Placez d\'abord la grille.');
+  const recs = G.cells.map(c => ({ ring: c.ring, props: { RATE: Number.isFinite(c.value) ? c.value : 0, CARRE: c.name, NOTE: (c.note || '').slice(0, 60), UNITE: gridUnit(G) } }));
+  const out = C.writeShapefile(recs, [{ name: 'RATE', type: 'N', len: 12, dec: 2 }, { name: 'CARRE', type: 'C', len: 8 }, { name: 'NOTE', type: 'C', len: 60 }, { name: 'UNITE', type: 'C', len: 12 }]);
+  const z = new JSZip(), n = `essai_${slug(S.field.name)}_${slug(G.name || 'grille')}`;
+  z.file(n + '.shp', out.shp); z.file(n + '.shx', out.shx); z.file(n + '.dbf', out.dbf); z.file(n + '.prj', out.prj); z.file(n + '.cpg', out.cpg);
+  download(n + '.zip', await z.generateAsync({ type: 'blob' }));
+  flash(`Shapefile exporté : ${recs.length} carrés (colonne RATE).`);
+};
+$('grOff').onclick = () => { CMP.grid = null; CMP.gridPlacing = false; CMP.gridSel = -1; gridShow(); $('grRes').innerHTML = ''; $('cmpGridBox').hidden = true; };
+// rouvrir un essai enregistré : grille sur les cartes, et dans Comparer la moyenne de chaque couche par carré
+function gridOpen(t) {
+  CMP.grid = JSON.parse(JSON.stringify(t)); CMP.gridSel = -1;
+  ['grRows', 'grCols', 'grW', 'grL', 'grGap', 'grType', 'grUnit'].forEach((id, i) => { $(id).value = [t.rows, t.cols, t.w, t.l, t.gap, t.type, t.unit || ''][i]; });
+  $('grUnitW').hidden = t.type !== 'X'; gridShow();
+  if (CMP.mode === 'tools') { $('cmpGridBox').hidden = false; gridFillAxes(); gridTable(); $('cmpZone').hidden = true; return; }
+  const g = S.g, layer = side => CMP.layers.find(x => x.id === $(side ? 'cmpSelB' : 'cmpSelA').value);
+  const mean = (l, ring) => { if (!l || l.kind === 'zones') return '–'; const v = ringMean(l.grid, ring); return Number.isFinite(v) ? fmt(v, l.d) : '–'; };
+  const A = layer(0), B = layer(1), u = gridUnit(t);
+  $('cmpZone').hidden = false;
+  $('cmpZone').innerHTML = `<b>${esc(t.name)}</b> · ${t.rows * t.cols} carrés<div class="scroll"><table><tr><th>Carré</th><th>Valeur (${esc(u)})</th><th>Note</th><th>${A ? esc(A.label) : ''}</th><th>${B ? esc(B.label) : ''}</th></tr>${t.cells.map(c => `<tr><td><b>${c.name}</b></td><td>${Number.isFinite(c.value) ? fmt(c.value, 0) : '–'}</td><td>${esc(c.note || '')}</td><td>${mean(A, c.ring)}</td><td>${mean(B, c.ring)}</td></tr>`).join('')}</table></div>`;
+  void g;
+}
 // ---------- Modulation ----------
 const RXU = { N: 'kg N/ha', SG: 'grains/ha', SK: 'kg/ha' };
 const rxUnit = () => $('rxType').value === 'X' ? ($('rxUnit').value || 'u/ha') : RXU[$('rxType').value];
