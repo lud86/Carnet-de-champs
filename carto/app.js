@@ -273,6 +273,16 @@ function openTab(t) {
 // ---------- Parcelles ----------
 async function loadFields() {
   S.fields = (await DB.all('fields')).sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+  // une fois par appareil : retire les parcelles dont le « contour » venait de Field.kml (lignes, surfaces travaillées
+  // prises à tort : les champs AgOpenGPS sans Boundary.txt n'ont pas de contour dans leur KML non plus)
+  if (!loadFields.fixed) { loadFields.fixed = true; try {
+    if (!await DB.get('meta', 'fix-kml1')) {
+      const bad = S.fields.filter(f => f.source === 'AgOpenGPS (KML)');
+      for (const f of bad) await DB.del('fields', f.id);
+      await DB.put('meta', { k: 'fix-kml1', when: new Date().toISOString(), n: bad.length });
+      if (bad.length) { S.fields = S.fields.filter(f => f.source !== 'AgOpenGPS (KML)'); if (S.field && bad.some(b => b.id === S.field.id)) S.field = null; setTimeout(() => flash(`${bad.length} parcelle(s) sans vrai contour retirée(s) (contour pris à tort dans Field.kml) : ${bad.slice(0, 6).map(f => f.name).join(', ')}${bad.length > 6 ? '…' : ''}.`, 10000), 1500); }
+    }
+  } catch (e) { console.warn('fix-kml1', e); } }
   $('fieldSel').innerHTML = '<option value="">Choisir une parcelle…</option>' + S.fields.map(f => `<option value="${esc(f.id)}">${esc(f.name)} · ${fmt(f.areaHa, 2)} ha</option>`).join('');
   if (S.field) $('fieldSel').value = S.field.id;
   await mapReady;
