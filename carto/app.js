@@ -397,7 +397,7 @@ async function importEntries(entries) {
           const plane = C.LocalPlane(sf.lat, sf.lon);
           const r = C.parseBoundaryTxt(await files['boundary.txt'].text(), plane);
           if (r.length) { rings = r; source = 'AgOpenGPS'; aogOrigin = sf; }
-          const gt = {}; for (const [k, f] of [['tracks', 'tracklines.txt'], ['ab', 'ablines.txt'], ['curves', 'curvelines.txt']]) if (files[f] && (files[f].size || 0) < 5e6) gt[k] = await files[f].text();
+          const gt = {}; for (const [k, f] of [['tracks', 'tracklines.txt'], ['ab', 'ablines.txt'], ['curves', 'curvelines.txt']]) if (files[f] && (files[f].size || 0) < 5e6 && (k === 'tracks' || !files['tracklines.txt'])) gt[k] = await files[f].text(); // ABLines/CurveLines : anciennes versions, déjà repris dans TrackLines
           if (Object.keys(gt).length) { try { guides = C.parseGuidance(gt, plane); } catch (e) { console.warn('guidage', dir, e); } }
           if (files['headland.txt']) { try { const hr = C.parseBoundaryTxt(await files['headland.txt'].text(), plane); if (hr.length) headland = hr; } catch (e) { console.warn('tournière', dir, e); } }
           if (files['elevation.txt'] && (files['elevation.txt'].size || 0) < 120e6) { try { const ep = C.parseElevationTxt(await files['elevation.txt'].text(), plane); if (ep.length >= 20) elevPts = ep; } catch (e) { console.warn('altitude', dir, e); } }
