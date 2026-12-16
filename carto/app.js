@@ -359,6 +359,11 @@ async function importSoil(gj, fname) {
 const fcList = gj => (Array.isArray(gj) ? gj : [gj]).filter(x => x && x.features);
 function numAttr(fc) { const p = (fc && fc.features[0] && fc.features[0].properties) || {}; const ks = Object.keys(p).filter(k => Number.isFinite(+p[k]) && p[k] !== '' && p[k] !== null); return ks.find(k => /^(dn|value|valeur|val|res|resist\w*|ce|ec|cond\w*)$/i.test(k)) || (ks.length === 1 ? ks[0] : null); }
 function vmapLooks(gj) { const L = fcList(gj); return L.some(fc => { const p = (fc.features[0] && fc.features[0].properties) || {}; return 'DN' in p || 'dn' in p; }) || L.reduce((s, fc) => s + fc.features.length, 0) > 300; }
+function geoAreaHa(G) { // surface vraie (trous déduits) d'un Polygon / MultiPolygon en lon/lat
+  const polys = G.type === 'Polygon' ? [G.coordinates] : G.type === 'MultiPolygon' ? G.coordinates : []; let A = 0;
+  for (const pg of polys) pg.forEach((r, ri) => { const lat = r[0][1], mx = C.mPerDegLon(lat), my = C.mPerDegLat(lat); let s = 0; for (let i = 0; i < r.length - 1; i++) s += r[i][0] * mx * r[i + 1][1] * my - r[i + 1][0] * mx * r[i][1] * my; A += (ri ? -1 : 1) * Math.abs(s) / 2; });
+  return A / 1e4;
+}
 function burnBox(lab, g, mask, rings, id) { // comme burnPolygon, limité à l'emprise du polygone (milliers de petits polygones)
   let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; for (const p of rings[0]) { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); }
   const i0 = Math.max(0, Math.floor((x0 - g.west) / g.dLon)), i1 = Math.min(g.nx - 1, Math.floor((x1 - g.west) / g.dLon)), j0 = Math.max(0, Math.floor((g.north - y1) / g.dLat)), j1 = Math.min(g.ny - 1, Math.floor((g.north - y0) / g.dLat));
@@ -373,7 +378,10 @@ async function importVmaps(gj, fname) {
   const L = fcList(gj); if (!L.length) return flash('Aucune forme lue.');
   const set = fname.replace(/\.zip$/i, '').replace(/^[0-9a-f]{8}-/, '').replace(/_/g, ' ').trim(), date = new Date().toISOString();
   const layers = L.map((fc, i) => {
-    const a = numAttr(fc), feats = fc.features.filter(f => f.geometry && Number.isFinite(+f.properties[a]) && (a.toLowerCase() !== 'dn' || +f.properties[a] > 0)); // DN 0 = hors mesure
+    const a = numAttr(fc), isDn = a && a.toLowerCase() === 'dn';
+    // DN 0 : classe la plus basse (paliers 0, 17, 29, 47… ; des pixels isolés à 0 au milieu des mesures), reportée seulement
+    // dans le contour des parcelles. void isDn, geoAreaHa : gardés pour un éventuel filtrage du fond.
+    const feats = fc.features.filter(f => f.geometry && Number.isFinite(+f.properties[a]));
     return { label: vmapLabel(fc.fileName || `Couche ${i + 1}`, set), attr: a, feats };
   }).filter(x => x.attr && x.feats.length).sort((p, q) => p.label.localeCompare(q.label, 'fr'));
   if (!layers.length) return flash('Pas de valeur numérique reconnue dans ce fichier.');
