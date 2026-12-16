@@ -2569,7 +2569,9 @@ function cmpColor0(l) {
 }
 function cmpRender(side) {
   const m = CMP.maps[side], sel = $(side ? 'cmpSelB' : 'cmpSelA'), l = CMP.layers.find(x => x.id === sel.value), g = S.g;
-  if (!m || !l) return;
+  if (!m) return;
+  if (!l) { if (m.getLayer('g')) m.setLayoutProperty('g', 'visibility', 'none'); $(side ? 'cmpLegB' : 'cmpLegA').innerHTML = ''; return; }
+  if (m.getLayer('g')) m.setLayoutProperty('g', 'visibility', 'visible');
   const { fn, lo, hi } = cmpColor(l), cv = document.createElement('canvas'); cv.width = g.nx; cv.height = g.ny;
   const ctx = cv.getContext('2d'), im = ctx.createImageData(g.nx, g.ny);
   for (let k = 0; k < g.nx * g.ny; k++) { const v = l.grid[k]; if (!Number.isFinite(v) || !S.mask[k]) continue; const c = fn(v); if (c) im.data.set([c[0], c[1], c[2], 235], k * 4); }
@@ -2594,7 +2596,7 @@ function cmpProbe(lngLat) {
     if (l.kind === 'zones') { const d = l.defs.find(x => x.id === v); return d ? esc(d.name) : '–'; }
     return Number.isFinite(v) ? fmt(v, l.d) : '<span style="font-weight:400;opacity:.7">pas de donnée ici</span>'; };
   const nm = side => { const l = CMP.layers.find(x => x.id === $(side ? 'cmpSelB' : 'cmpSelA').value); return l ? esc(l.label) : ''; };
-  $('cmpRead').innerHTML = `<div>${nm(0)} : <b>${val(0)}</b></div><div>${nm(1)} : <b>${val(1)}</b></div>`;
+  $('cmpRead').innerHTML = CMP.maps.length > 1 ? `<div>${nm(0)} : <b>${val(0)}</b></div><div>${nm(1)} : <b>${val(1)}</b></div>` : nm(0) ? `<div>${nm(0)} : <b>${val(0)}</b></div>` : 'Dans la parcelle.';
 }
 function cmpMap(el) {
   const m = new maplibregl.Map({ container: el, style: { version: 8, sources: { ortho: map.getStyle().sources.ortho }, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#dfe6da' } }, { id: 'ortho', type: 'raster', source: 'ortho' }] }, center: map.getCenter(), zoom: map.getZoom(), attributionControl: false });
@@ -2626,22 +2628,30 @@ function cmpMap(el) {
   m.on('dblclick', e => { if (CMP.drawing) { e.preventDefault(); cmpZoneEnd(); } });
   return m;
 }
-$('btnCmp').onclick = () => {
+// deux écrans dans la même fenêtre : « Comparer » (deux cartes) et « Tracés » (une carte : zone, périmètre, passages)
+function cmpOpen(mode) {
   if (!S.field) return flash("Choisissez d'abord une parcelle.");
+  const one = mode === 'tools'; CMP.mode = mode;
+  $('cmp').classList.toggle('single', one);
+  ['cmpIsoBtn', 'cmpIrrBtn', 'cmpSprBtn'].forEach(id => $(id).hidden = !one);
+  if (!one) ['cmpIrrBox', 'cmpSprBox', 'cmpIsoBox'].forEach(id => $(id).hidden = true);
   CMP.layers = cmpLayers(); CMP.last = null;
   // sans carte calculée, on ouvre quand même (photo aérienne) : utile pour dessiner une zone ou vérifier un isolement
   const opts = CMP.layers.length ? layerOptions(CMP.layers) : '<option value="">Photo aérienne seule</option>';
-  $('cmpSelA').innerHTML = opts; $('cmpSelB').innerHTML = opts;
-  if (CMP.layers.length) { const prefA = CMP.layers.find(l => l.kind === 'bio') || CMP.layers[0], prefB = CMP.layers.find(l => l.kind === 'yield') || CMP.layers.find(l => l !== prefA) || prefA;
+  $('cmpSelA').innerHTML = (one && CMP.layers.length ? '<option value="">Photo aérienne seule</option>' : '') + opts; $('cmpSelB').innerHTML = opts;
+  if (one) $('cmpSelA').value = '';
+  else if (CMP.layers.length) { const prefA = CMP.layers.find(l => l.kind === 'bio') || CMP.layers[0], prefB = CMP.layers.find(l => l.kind === 'yield') || CMP.layers.find(l => l !== prefA) || prefA;
     $('cmpSelA').value = prefA.id; $('cmpSelB').value = prefB.id; }
-  $('cmpTitle').textContent = `Comparer · ${S.field.name}`; renderCmpTrials();
+  $('cmpTitle').textContent = `${one ? 'Tracés' : 'Comparer'} · ${S.field.name}`; renderCmpTrials();
   $('cmp').hidden = false;
   CMP.maps.forEach(m => m.remove()); CMP.maps = [];
-  CMP.maps = [cmpMap('cmpMapA'), cmpMap('cmpMapB')];
+  CMP.maps = one ? [cmpMap('cmpMapA')] : [cmpMap('cmpMapA'), cmpMap('cmpMapB')];
   const b = C.bboxOf(S.field.rings); CMP.maps.forEach(m => m.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: 20, duration: 0 }));
   $('cmpRead').textContent = 'Passez le pointeur sur une carte (sur téléphone : touchez-la).';
   CMP.zone = []; CMP.drawing = false; $('cmpDraw').classList.remove('on'); $('cmpDrawOk').hidden = true; $('cmpDrawClear').hidden = true; $('cmpZone').hidden = true;
-};
+}
+$('btnCmp').onclick = () => cmpOpen('cmp');
+$('btnTools').onclick = () => cmpOpen('tools');
 // zone dessinée : reproduite sur les deux cartes, avec les statistiques de chaque couche dans la zone
 CMP.zone = []; CMP.drawing = false;
 function cmpZoneData() {
@@ -2669,7 +2679,7 @@ function cmpZoneStats() {
     return `<tr><td>${esc(l.label)}</td><td><b>${fmt(z.mean, l.d)}</b></td><td>${fmt(z.p5, l.d)}–${fmt(z.p95, l.d)}</td><td>${fmt(all.mean, l.d)} (${dif >= 0 ? '+' : ''}${fmt(all.mean ? 100 * dif / all.mean : 0, 0)} %)</td></tr>`;
   };
   $('cmpZone').hidden = false;
-  $('cmpZone').innerHTML = `<b>Zone dessinée · ${fmt(ha, 2)} ha</b> (${fmt(100 * inZ.length / S.mask.reduce((a, b) => a + b, 0), 0)} % de la parcelle)<table><tr><th>Carte</th><th>Moyenne zone</th><th>Plage 5–95 %</th><th>Moyenne parcelle (écart)</th></tr>${row(0)}${row(1)}</table>`;
+  $('cmpZone').innerHTML = `<b>Zone dessinée · ${fmt(ha, 2)} ha</b> (${fmt(100 * inZ.length / S.mask.reduce((a, b) => a + b, 0), 0)} % de la parcelle)<table><tr><th>Carte</th><th>Moyenne zone</th><th>Plage 5–95 %</th><th>Moyenne parcelle (écart)</th></tr>${row(0)}${CMP.maps.length > 1 ? row(1) : ''}</table>`;
 }
 function cmpZoneEnd() {
   if (CMP.zone.length < 3) return;
