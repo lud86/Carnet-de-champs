@@ -2643,6 +2643,7 @@ async function aogSend(f, quiet) {
   } else for (const [k, v] of Object.entries(created)) if (!(k in files)) await write(dh, k, v);
   if (!exists) await write(dh, 'Field.txt', created['Field.txt']);
   for (const [k, v] of Object.entries(files)) await write(dh, k, v);
+  await aogMtRemember(f, dh);
   if (!f.aogOrigin) { f.aogOrigin = o; await aogSaveField(f, true); }
   aogSigSet(f);
   if (quiet) return true;
@@ -2664,6 +2665,7 @@ async function aogAuto() {
   aogAuto.busy = true;
   try {
     if (!AOGD.names.length) await aogDirList();
+    aogAuto.busy = false; await aogPull(); aogAuto.busy = true;
     const sig = aogSigs(), done = [];
     for (const f of S.fields) {
       if (!aogDirHas(f)) continue;
@@ -2684,6 +2686,41 @@ $('aogAuto').onchange = async () => {
   $('aogAutoHint').textContent = 'Mise à jour automatique active : AgOpenGPS est à jour.';
   flash('Mise à jour automatique activée sur cet appareil. Les prochaines modifications (contour, tournière, lignes) seront écrites dans AgOpenGPS. Le champ doit être fermé dans AOG à ce moment-là.', 10000);
 };
+// lecture dans l'autre sens : si TrackLines.txt ou Headland.txt d'un champ a été modifié dans AgOpenGPS depuis la
+// dernière lecture / écriture par Carto Plaine (date du fichier, localStorage cp-aog-mt), les lignes et la tournière
+// sont reprises ici (AgOpenGPS fait foi), sans réécriture en retour. Au retour sur l'appli et toutes les minutes.
+const aogMts = () => { try { return JSON.parse(localStorage.getItem('cp-aog-mt') || '{}'); } catch (e) { return {}; } };
+async function aogFileMt(dh, k) { try { return (await (await dh.getFileHandle(k)).getFile()).lastModified; } catch (e) { return 0; } }
+async function aogMtRemember(f, dh) { const m = aogMts(); m[f.id] = { t: await aogFileMt(dh, 'TrackLines.txt'), h: await aogFileMt(dh, 'Headland.txt') }; try { localStorage.setItem('cp-aog-mt', JSON.stringify(m)); } catch (e) {} }
+async function aogPull() {
+  if (!AOGD.h || aogPull.busy || (aogAuto && aogAuto.busy)) return;
+  if (await AOGD.h.queryPermission({ mode: 'read' }) !== 'granted') return;
+  aogPull.busy = true; const got = [];
+  try {
+    if (!AOGD.names.length) await aogDirList();
+    const mts = aogMts();
+    for (const f0 of S.fields.slice()) {
+      if (!aogDirHas(f0)) continue;
+      const name = AOGD.names.find(n => n.toLowerCase() === aogFolderName(f0).toLowerCase()), dh = await AOGD.h.getDirectoryHandle(name);
+      const t = await aogFileMt(dh, 'TrackLines.txt'), h = await aogFileMt(dh, 'Headland.txt'), old = mts[f0.id];
+      if (old && t <= old.t && h <= old.h) continue;
+      const f = Object.assign({}, f0);
+      let o = f.aogOrigin; if (!o) { try { o = C.parseFieldTxt(await (await (await dh.getFileHandle('Field.txt')).getFile()).text()); } catch (e) {} }
+      if (!o) continue;
+      const P = C.LocalPlane(o.lat, o.lon); let changed = false;
+      if (t && (!old || t > old.t)) { const g = C.parseGuidance({ tracks: await (await (await dh.getFileHandle('TrackLines.txt')).getFile()).text() }, P); if (JSON.stringify(g) !== JSON.stringify(f.guides || [])) { f.guides = g; changed = true; } }
+      if (h && (!old || h > old.h)) { const r = C.parseBoundaryTxt(await (await (await dh.getFileHandle('Headland.txt')).getFile()).text(), P); if (r.length && JSON.stringify(r) !== JSON.stringify(f.headland || null)) { f.headland = r; changed = true; } }
+      if (!f.aogOrigin) { f.aogOrigin = o; changed = true; }
+      if (changed && old) got.push(f.name); // première lecture : simple mise à niveau, sans message
+      if (changed) { await aogSaveField(f, true); aogSigSet(f); }
+      mts[f.id] = { t, h };
+    }
+    try { localStorage.setItem('cp-aog-mt', JSON.stringify(mts)); } catch (e) {}
+    if (got.length) { flash(`Repris d'AgOpenGPS : lignes et tournière de ${got.join(', ')}.`, 7000); if (CMP.aogEd) aogRender(); }
+  } catch (e) { console.warn('lecture AOG', e); } finally { aogPull.busy = false; }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') setTimeout(aogPull, 1500); });
+setInterval(() => { if (document.visibilityState === 'visible') aogPull(); }, 60000);
 async function aogDelete(n) {
   if (!confirm(`Supprimer le champ « ${n} » d'AgOpenGPS ?\\n\\nUne copie est gardée dans le dossier « _supprimes_carto » de Fields.`)) return;
   if (!await aogPerm(true)) return flash('Accès au dossier Fields refusé.');
@@ -2696,9 +2733,9 @@ $('aogDirPick').onclick = async () => {
   if (!window.showDirectoryPicker) return flash('Ce navigateur ne peut pas relier un dossier : utilisez Chrome ou Edge sur PC ou tablette, ou « Télécharger pour AgOpenGPS ».', 8000);
   try { AOGD.h = await window.showDirectoryPicker({ id: 'aog-fields', mode: 'readwrite' }); } catch (e) { return; }
   if (!/fields/i.test(AOGD.h.name)) flash(`Dossier « ${AOGD.h.name} » relié : vérifiez que c'est bien Documents\\AgOpenGPS\\Fields.`, 7000);
-  await hPut('aog-fields', AOGD.h); await aogDirList();
+  await hPut('aog-fields', AOGD.h); await aogDirList(); await aogPull();
 };
-$('aogDirRefresh').onclick = async () => { if (await aogPerm(true)) { await aogDirList(); aogAuto(); } };
+$('aogDirRefresh').onclick = async () => { if (await aogPerm(true)) { await aogDirList(); await aogPull(); aogAuto(); } };
 $('aogDirList').addEventListener('click', async e => {
   const up = e.target.closest('[data-aup]'), nw = e.target.closest('[data-anew]'), dl = e.target.closest('[data-adel]');
   try {
@@ -2706,7 +2743,7 @@ $('aogDirList').addEventListener('click', async e => {
     if (dl) await aogDelete(dl.dataset.adel);
   } catch (err) { flash('AgOpenGPS : ' + err.message, 8000); }
 });
-(async () => { try { AOGD.h = await hGet('aog-fields'); await aogDirList(); aogAutoSoon(); } catch (e) {} })();
+(async () => { try { AOGD.h = await hGet('aog-fields'); await aogDirList(); await aogPull(); aogAutoSoon(); } catch (e) {} })();
 // ---------- Comparer deux cartes côte à côte ----------
 // deux cartes synchronisées (déplacement, zoom), chacune avec sa couche ; sous le pointeur, la valeur des deux couches
 const CMP = { maps: [], layers: [], sync: false };
