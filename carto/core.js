@@ -88,6 +88,51 @@
     return out;
   }
 
+  // Elevation.txt d'AgOpenGPS → [[lon, lat, altitude], ...]. En-tête comme Field.txt, puis une ligne par point :
+  // « latitude,longitude,altitude,qualité,easting,northing,cap,roulis ». Si les deux premières valeurs ne sont pas des
+  // coordonnées géographiques, on prend easting/northing dans le repère du champ.
+  function parseElevationTxt(text, plane) {
+    const out = [], L = String(text).split(/\r?\n/);
+    let k = L.findIndex(s => /^StartFix/i.test(s.trim())); k = k < 0 ? 0 : k + 2;
+    for (let i = k; i < L.length; i++) {
+      const v = L[i].split(','); if (v.length < 3) continue;
+      const a = +v[0], b = +v[1], z = +v[2]; if (!isFinite(a) || !isFinite(b) || !isFinite(z) || z === 0) continue;
+      if (Math.abs(a - plane.latStart) < 1 && Math.abs(b - plane.lonStart) < 1) out.push([b, a, z]);
+      else if (v.length >= 6 && isFinite(+v[4]) && isFinite(+v[5])) { const w = plane.toWGS(+v[5], +v[4]); out.push([w.lon, w.lat, z]); }
+    }
+    return out;
+  }
+  // points d'altitude → grille de la parcelle : moyenne par case, trous comblés de proche en proche, léger lissage
+  function elevGrid(pts, g, mask) {
+    const n = g.nx * g.ny, sum = new Float64Array(n), cnt = new Uint32Array(n);
+    for (const p of pts) { const c = cellOf(g, p[0], p[1]); if (c >= 0) { sum[c] += p[2]; cnt[c]++; } }
+    let grid = new Float32Array(n).fill(NaN), have = 0;
+    for (let k = 0; k < n; k++) if (cnt[k]) { grid[k] = sum[k] / cnt[k]; if (mask[k]) have++; }
+    if (!have) return null;
+    for (let it = 0; it < 40; it++) {
+      let miss = 0; const nx = Float32Array.from(grid);
+      for (let j = 0; j < g.ny; j++) for (let i = 0; i < g.nx; i++) { const k = j * g.nx + i; if (Number.isFinite(grid[k]) || !mask[k]) continue;
+        let s = 0, c = 0; for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) { const ii = i + di, jj = j + dj; if (ii < 0 || jj < 0 || ii >= g.nx || jj >= g.ny) continue; const v = grid[jj * g.nx + ii]; if (Number.isFinite(v)) { s += v; c++; } }
+        if (c) nx[k] = s / c; else miss++; }
+      grid = nx; if (!miss) break;
+    }
+    const sm = new Float32Array(n).fill(NaN);
+    for (let j = 0; j < g.ny; j++) for (let i = 0; i < g.nx; i++) { const k = j * g.nx + i; if (!mask[k]) continue; let s = 0, c = 0;
+      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) { const ii = i + di, jj = j + dj; if (ii < 0 || jj < 0 || ii >= g.nx || jj >= g.ny) continue; const v = grid[jj * g.nx + ii]; if (Number.isFinite(v)) { s += v; c++; } }
+      if (c) sm[k] = s / c; }
+    return { grid: sm, cover: have / mask.reduce((a, b) => a + b, 0) };
+  }
+  // pente (%) d'une grille d'altitude, cases de g.cell m
+  function slopeGrid(z, g) {
+    const out = new Float32Array(z.length).fill(NaN), at = (i, j) => i >= 0 && j >= 0 && i < g.nx && j < g.ny ? z[j * g.nx + i] : NaN;
+    for (let j = 0; j < g.ny; j++) for (let i = 0; i < g.nx; i++) { const k = j * g.nx + i; if (!Number.isFinite(z[k])) continue;
+      const l = at(i - 1, j), r = at(i + 1, j), u = at(i, j - 1), d = at(i, j + 1);
+      const dx = Number.isFinite(l) && Number.isFinite(r) ? (r - l) / (2 * g.cell) : Number.isFinite(r) ? (r - z[k]) / g.cell : Number.isFinite(l) ? (z[k] - l) / g.cell : 0;
+      const dy = Number.isFinite(u) && Number.isFinite(d) ? (d - u) / (2 * g.cell) : Number.isFinite(d) ? (d - z[k]) / g.cell : Number.isFinite(u) ? (z[k] - u) / g.cell : 0;
+      out[k] = Math.hypot(dx, dy) * 100; }
+    return out;
+  }
+
   // KML → liste de polygones (chacun = liste d'anneaux)
   function parseKml(text) {
     const polys = [];
@@ -593,7 +638,7 @@
   const DRAWN = [[43, 108, 176], [142, 68, 173], [211, 84, 0], [22, 160, 133], [192, 57, 43], [44, 62, 80], [241, 196, 15]];
 
   const Core = {
-    mPerDegLat, mPerDegLon, LocalPlane, parseFieldTxt, parseBoundaryTxt, parseGuidance, parseKml, parseSectionsTxt, closeRing,
+    mPerDegLat, mPerDegLon, LocalPlane, parseFieldTxt, parseBoundaryTxt, parseGuidance, parseElevationTxt, elevGrid, slopeGrid, parseKml, parseSectionsTxt, closeRing,
     pointInRing, pointInPolygon, bboxOf, polygonAreaHa, makeGrid, cellCenter, gridMask, cellOf, sampleToGrid,
     finite, quantile, describe, cccS2, kmeans1d, classify, majorityFilter, fillGaps, burnPolygon, zoneStats,
     guessYieldAttr, guessUnitFactor, parseCsv, cleanYield, idwToGrid, gridToRects, writeShapefile, isClockwise,

@@ -100,7 +100,7 @@ mapReady.then(() => {
   map.addSource('zdrawn', { type: 'geojson', data: EMPTY });
   map.addLayer({ id: 'zdrawn', type: 'line', source: 'zdrawn', paint: { 'line-color': ['get', 'color'], 'line-width': 2.5, 'line-dasharray': [2, 1] } });
   map.addSource('aog', { type: 'geojson', data: EMPTY });
-  map.addLayer({ id: 'aog-line', type: 'line', source: 'aog', layout: { visibility: S.aogOn ? 'visible' : 'none', 'line-cap': 'round' }, paint: { 'line-color': ['case', ['==', ['get', 'k'], 'bnd'], '#a78bfa', '#ec4899'], 'line-width': ['case', ['==', ['get', 'cur'], 1], 3, 2], 'line-dasharray': ['case', ['==', ['get', 'k'], 'ab'], ['literal', [1]], ['literal', [3, 1.5]]] } });
+  map.addLayer({ id: 'aog-line', type: 'line', source: 'aog', layout: { visibility: S.aogOn ? 'visible' : 'none', 'line-cap': 'round' }, paint: { 'line-color': ['case', ['==', ['get', 'k'], 'bnd'], '#a78bfa', ['==', ['get', 'k'], 'head'], '#22d3ee', '#ec4899'], 'line-width': ['case', ['==', ['get', 'cur'], 1], 3, 2], 'line-dasharray': ['case', ['==', ['get', 'k'], 'ab'], ['literal', [1]], ['==', ['get', 'k'], 'head'], ['literal', [1, 1]], ['literal', [3, 1.5]]] } });
   map.on('click', 'aog-line', e => { const f = e.features[0]; if (f && !S.drawing) flash(`Ligne AgOpenGPS : ${f.properties.name || 'sans nom'}${f.properties.field ? ' · ' + f.properties.field : ''}`, 3000); });
   aogShow();
   map.addSource('samples', { type: 'geojson', data: EMPTY });
@@ -305,7 +305,7 @@ async function deleteField(id) {
   for (const s of await DB.byField('scenes', id)) await DB.del('scenes', s.key);
   for (const y of await DB.byField('yields', id)) await DB.del('yields', y.id);
   for (const b of await DB.byField('bio', id)) await DB.del('bio', b.key);
-  await DB.del('zones', id); await DB.del('rx', id); await DB.del('fields', id);
+  await DB.del('zones', id); await DB.del('rx', id); await DB.del('fields', id); try { await DB.del('meta', 'elev|' + id); } catch (e) {}
   if (S.field && S.field.id === id) { S.field = null; hideGrid(); }
   await loadFields(); refreshAll();
 }
@@ -315,14 +315,16 @@ async function deleteField(id) {
 // Bouton « Lignes AOG » de la carte : affichées sur la carte principale (toutes les parcelles) et dans Comparer / Tracés.
 S.aogOn = (() => { try { return localStorage.getItem('cp-aog') !== '0'; } catch (e) { return true; } })();
 function aogFeatures(f, cur) {
-  if (!f || !f.guides || !f.guides.length) return [];
+  if (!f || ((!f.guides || !f.guides.length) && !f.headland)) return [];
+  const hd = (f.headland || []).map(r => ({ type: 'Feature', properties: { k: 'head', name: 'Tournière', field: f.name, cur: cur ? 1 : 0 }, geometry: { type: 'LineString', coordinates: r } }));
+  if (!f.guides || !f.guides.length) return hd;
   const b = C.bboxOf(f.rings), lat = (b[1] + b[3]) / 2, mx = C.mPerDegLon(lat), my = C.mPerDegLat(lat), ext = Math.hypot((b[2] - b[0]) * mx, (b[3] - b[1]) * my) + 100;
   return f.guides.filter(g => g.vis !== false && g.pts && g.pts.length >= 2).map(g => {
     let pts = g.pts;
     if (g.kind === 'ab') { const [A, B] = pts, dx = (B[0] - A[0]) * mx, dy = (B[1] - A[1]) * my, L = Math.hypot(dx, dy) || 1, c = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2], ux = dx / L * ext / mx, uy = dy / L * ext / my;
       pts = [[c[0] - ux, c[1] - uy], [c[0] + ux, c[1] + uy]]; }
     return { type: 'Feature', properties: { k: g.kind, name: g.name || '', field: f.name, cur: cur ? 1 : 0 }, geometry: { type: 'LineString', coordinates: pts } };
-  });
+  }).concat(hd);
 }
 function aogShow() {
   const fc = { type: 'FeatureCollection', features: S.fields.flatMap(f => aogFeatures(f, S.field && f.id === S.field.id)) };
@@ -383,11 +385,11 @@ async function importEntries(entries) {
     byDir.get(dir)[name.toLowerCase()] = e;
   }
   const withCov = $('optCov').checked;
-  let n = 0, skipped = 0, k = 0, ng = 0;
+  let n = 0, skipped = 0, k = 0, ng = 0, nh = 0, ne = 0;
   for (const [dir, files] of byDir) {
     k++; status(`Lecture des parcelles… ${k}/${byDir.size}`, k / byDir.size);
     const name = dir.split('/').pop() || 'Parcelle';
-    let rings = null, coverage = null, source = '', aogOrigin = null, guides = null;
+    let rings = null, coverage = null, source = '', aogOrigin = null, guides = null, headland = null, elevPts = null;
     try {
       if (files['field.txt'] && files['boundary.txt']) {
         const sf = C.parseFieldTxt(await files['field.txt'].text());
@@ -397,6 +399,8 @@ async function importEntries(entries) {
           if (r.length) { rings = r; source = 'AgOpenGPS'; aogOrigin = sf; }
           const gt = {}; for (const [k, f] of [['tracks', 'tracklines.txt'], ['ab', 'ablines.txt'], ['curves', 'curvelines.txt']]) if (files[f] && (files[f].size || 0) < 5e6) gt[k] = await files[f].text();
           if (Object.keys(gt).length) { try { guides = C.parseGuidance(gt, plane); } catch (e) { console.warn('guidage', dir, e); } }
+          if (files['headland.txt']) { try { const hr = C.parseBoundaryTxt(await files['headland.txt'].text(), plane); if (hr.length) headland = hr; } catch (e) { console.warn('tournière', dir, e); } }
+          if (files['elevation.txt'] && (files['elevation.txt'].size || 0) < 120e6) { try { const ep = C.parseElevationTxt(await files['elevation.txt'].text(), plane); if (ep.length >= 20) elevPts = ep; } catch (e) { console.warn('altitude', dir, e); } }
           if (withCov && files['sections.txt'] && (files['sections.txt'].size || 0) < 15e6) {
             const cov = C.parseSectionsTxt(await files['sections.txt'].text(), plane, 30000);
             if (cov.length) coverage = cov;
@@ -409,11 +413,13 @@ async function importEntries(entries) {
       }
     } catch (err) { console.warn(dir, err); }
     if (!rings) { if (files['field.txt']) skipped++; continue; }
-    await saveField(name, rings, source, coverage, aogOrigin ? Object.assign({ aogOrigin }, guides ? { guides } : {}) : undefined); n++; if (guides) ng += guides.length;
+    const fid = await saveField(name, rings, source, coverage, aogOrigin ? Object.assign({ aogOrigin }, guides ? { guides } : {}, headland ? { headland } : {}) : undefined); n++; if (guides) ng += guides.length; if (headland) nh++;
+    if (elevPts) { const f = await DB.get('fields', fid), eg = f && C.elevGrid(elevPts, f.g, C.gridMask(f.g, f.rings));
+      if (eg && eg.cover > 0.05) { await DB.put('meta', { k: 'elev|' + fid, fieldId: fid, grid: eg.grid, cover: eg.cover, n: elevPts.length, date: new Date().toISOString() }); ne++; } }
   }
   status('');
   await loadFields();
-  flash(`${n} parcelle(s) importée(s)${skipped ? `, ${skipped} sans contour ignorée(s)` : ''}${ng ? `, ${ng} ligne(s) de guidage AgOpenGPS` : ''}.`); aogShow();
+  flash(`${n} parcelle(s) importée(s)${skipped ? `, ${skipped} sans contour ignorée(s)` : ''}${ng ? `, ${ng} ligne(s) de guidage AgOpenGPS` : ''}${nh ? `, ${nh} tournière(s)` : ''}${ne ? `, ${ne} carte(s) d'altitude` : ''}.`, 7000); await loadTrials(); aogShow(); if (S.field) await selectField(S.field.id, true);
 }
 async function saveField(name, rings, source, coverage, extra) {
   const id = slug(name);
@@ -2195,6 +2201,7 @@ function layerGroup(l) {
   const b = /^(b|n|l|cv|cn|i|q|id):/.test(id) && (S.bio || []).find(x => id.endsWith(':' + x.key));
   if (b) return [`Biomasse ${cp(b.camp)} · ${STAGE[b.stage]}`, l.label.replace(` ${STAGE[b.stage]}`, '').replace(` ${b.camp}`, '').replace(/ (fin montaison|couvert)/, '')];
   if (id.startsWith('fs:')) return ['Cartes Farmstar', l.label];
+  if (id.startsWith('el:')) return ['Relief (AgOpenGPS)', l.label];
   if (id.startsWith('ap:')) return [`Application ${frDate(l.app.date)}${l.app.prescription ? ' · carte ' + l.app.prescription : ''}`, l.short];
   if (id === 'pot' || id === 'potsd') return ['Potentiel sur plusieurs années', l.label];
   return ['Zones et modulation', l.label];
@@ -2228,6 +2235,12 @@ function layersOfField() {
   // applications réelles (RateController, lues par le Carnet sur la tablette)
   const fa = S.field && S.field.carnetId && CARNET.data ? (CARNET.data.applications || []).filter(a => a.fieldId === S.field.carnetId && a.grid && a.grid.v) : [];
   for (const a of fa.sort((p, q) => String(q.date).localeCompare(String(p.date)))) L.push(lazyL({ id: 'ap:' + a.id, label: `Dose appliquée ${a.product || ''} ${frDate(a.date)} (${a.unit || 'L/ha'})`, short: `Dose appliquée ${a.product || ''} (${a.unit || 'L/ha'})`, app: a, kind: 'bio', d: 1 }, () => carnetGrid(a, S.g, S.mask)));
+  for (const m of (S.elevs || []).filter(x => S.field && x.fieldId === S.field.id && x.grid && x.grid.length === S.g.nx * S.g.ny)) {
+    const zg = Float32Array.from(m.grid, (v, k) => S.mask[k] ? v : NaN), d = C.describe(zg);
+    L.push({ id: 'el:z', label: 'Altitude AgOpenGPS (m)', grid: zg, kind: 'relief', d: 1 });
+    L.push(lazyL({ id: 'el:r', label: 'Relief relatif (m, 0 = médiane)', kind: 'relief', d: 1 }, () => zg.map(v => v - d.median)));
+    L.push(lazyL({ id: 'el:s', label: 'Pente (%)', kind: 'relief', d: 1, inv: true }, () => C.slopeGrid(zg, S.g)));
+  }
   for (const m of S.fsmaps.filter(x => S.field && x.fieldId === S.field.id)) L.push({ id: 'fs:' + m.k, label: `Carte Farmstar fin montaison ${m.camp} (kg N/ha)`, grid: m.grid, kind: 'bio', d: 0, inv: true });
   if (potYears().length >= 2) {
     const sel = S.zones && S.zones.pot ? new Set(S.zones.pot.years) : null, pc = memo(() => potCompute(sel));
@@ -2657,7 +2670,7 @@ function cmpMap(el) {
     m.addLayer({ id: 'iso-buf', type: 'line', source: 'iso', filter: ['==', ['get', 'k'], 'b'], paint: { 'line-color': '#dc2626', 'line-width': 2.5, 'line-dasharray': [3, 2] } });
     if (CMP.iso) m.getSource('iso').setData(CMP.iso);
     m.addSource('aog', { type: 'geojson', data: EMPTY });
-    m.addLayer({ id: 'aog-line', type: 'line', source: 'aog', layout: { visibility: S.aogOn ? 'visible' : 'none', 'line-cap': 'round' }, paint: { 'line-color': ['case', ['==', ['get', 'k'], 'bnd'], '#a78bfa', '#ec4899'], 'line-width': 2.5, 'line-dasharray': ['case', ['==', ['get', 'k'], 'ab'], ['literal', [1]], ['literal', [3, 1.5]]] } });
+    m.addLayer({ id: 'aog-line', type: 'line', source: 'aog', layout: { visibility: S.aogOn ? 'visible' : 'none', 'line-cap': 'round' }, paint: { 'line-color': ['case', ['==', ['get', 'k'], 'bnd'], '#a78bfa', ['==', ['get', 'k'], 'head'], '#22d3ee', '#ec4899'], 'line-width': 2.5, 'line-dasharray': ['case', ['==', ['get', 'k'], 'ab'], ['literal', [1]], ['==', ['get', 'k'], 'head'], ['literal', [1, 1]], ['literal', [3, 1.5]]] } });
     m.getSource('aog').setData({ type: 'FeatureCollection', features: aogFeatures(S.fields.find(f => f.id === S.field.id) || S.field, true) });
     m.addSource('grid', { type: 'geojson', data: EMPTY });
     m.addLayer({ id: 'grid-fill', type: 'fill', source: 'grid', paint: { 'fill-color': ['get', 'col'], 'fill-opacity': 0.55 } });
@@ -3079,9 +3092,9 @@ $('irrKml').onclick = () => {
 // tournière ; temps de travail (passages + tournière) + demi-tours (×1,5 si le bout est en biais de plus de 30°),
 // recouvrement de la dernière passe. Proposition conseillée = la plus rapide.
 function sprPlan(G, ax, o, F) {
-  const W = o.W, Hd = o.nH * W; let segs = [], n, span;
+  const W = o.W, K = o.clip || G, Hd = o.clip ? 0 : o.nH * W; let segs = [], n, span;
   const tilt = (p, q) => { // biais du bout : angle entre le passage et la perpendiculaire au bord le plus proche
-    let best = null, m = Infinity; for (const r of G.BD) for (let i = 0; i < r.length - 1; i++) { const d = segD(q, r[i], r[i + 1]); if (d < m) { m = d; best = [r[i], r[i + 1]]; } }
+    let best = null, m = Infinity; for (const r of K.BD) for (let i = 0; i < r.length - 1; i++) { const d = segD(q, r[i], r[i + 1]); if (d < m) { m = d; best = [r[i], r[i + 1]]; } }
     if (!best) return 0; const a1 = Math.atan2(q[1] - p[1], q[0] - p[0]), a2 = Math.atan2(best[1][1] - best[0][1], best[1][0] - best[0][0]);
     let t = Math.abs(Math.atan2(Math.sin(a1 - a2), Math.cos(a1 - a2))); t = Math.min(t, Math.PI - t); return Math.PI / 2 - t;
   };
@@ -3089,17 +3102,17 @@ function sprPlan(G, ax, o, F) {
     ax.side = ax.side || curveSide(G, ax);
     const [lo, hi] = curveRange(G, ax, 0); if (!(hi > lo)) return null;
     const base = Math.max(lo, Math.min(0, hi)); span = hi - base; n = Math.max(1, Math.ceil(span / W - 0.02));
-    segs = curveLanes(G, ax, Array.from({ length: n }, (_, i) => base + W / 2 + i * W), Hd, 10).map(l => { const P = l.pts, k = P.length; return { pts: P, ob: (tilt(P[1], P[0]) > Math.PI / 6 ? 1 : 0) + (tilt(P[k - 2], P[k - 1]) > Math.PI / 6 ? 1 : 0) }; });
+    segs = curveLanes(K, ax, Array.from({ length: n }, (_, i) => base + W / 2 + i * W), Hd, 10).map(l => { const P = l.pts, k = P.length; return { pts: P, ob: (tilt(P[1], P[0]) > Math.PI / 6 ? 1 : 0) + (tilt(P[k - 2], P[k - 1]) > Math.PI / 6 ? 1 : 0) }; });
   } else {
     const c = Math.cos(ax.ang), sn = Math.sin(ax.ang), rot = q => [q[0] * c + q[1] * sn, -q[0] * sn + q[1] * c], unrot = q => [q[0] * c - q[1] * sn, q[0] * sn + q[1] * c];
-    const RR = G.RM.map(r => r.map(rot));
+    const RR = G.RM.map(r => r.map(rot)), RC = K.RM.map(r => r.map(rot));
     let ymin = 1e9, ymax = -1e9; for (const q of RR[0]) { ymin = Math.min(ymin, q[1]); ymax = Math.max(ymax, q[1]); }
     let y0 = ymin, dir = 1;
     if (ax.edge) { const ye = (rot(ax.edge[0])[1] + rot(ax.edge[1])[1]) / 2; y0 = ye; dir = ye - ymin <= ymax - ye ? 1 : -1; }
     const far = dir > 0 ? ymax : ymin; span = Math.abs(far - y0); n = Math.max(1, Math.ceil(span / W - 0.02));
     for (let i = 0; i < n; i++) {
       const y = y0 + dir * (W / 2 + i * W), xs = [];
-      for (const r of RR) for (let k = 0; k < r.length - 1; k++) { const a = r[k], b = r[k + 1]; if ((a[1] <= y && b[1] > y) || (b[1] <= y && a[1] > y)) { const x = a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1]), t = Math.abs(Math.atan2(b[0] - a[0], b[1] - a[1])); xs.push([x, Math.min(t, Math.PI - t)]); } }
+      for (const r of RC) for (let k = 0; k < r.length - 1; k++) { const a = r[k], b = r[k + 1]; if ((a[1] <= y && b[1] > y) || (b[1] <= y && a[1] > y)) { const x = a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1]), t = Math.abs(Math.atan2(b[0] - a[0], b[1] - a[1])); xs.push([x, Math.min(t, Math.PI - t)]); } }
       xs.sort((p, q) => p[0] - q[0]);
       for (let k = 0; k + 1 < xs.length; k += 2) { const x0 = xs[k][0] + Hd, x1 = xs[k + 1][0] - Hd; if (x1 - x0 < 10) continue; segs.push({ pts: [unrot([x0, y]), unrot([x1, y])], ob: (xs[k][1] > Math.PI / 6 ? 1 : 0) + (xs[k + 1][1] > Math.PI / 6 ? 1 : 0) }); }
     }
@@ -3117,19 +3130,24 @@ const hm = sec => { const m = Math.round(sec / 60); return m >= 60 ? `${Math.flo
 function sprRun() {
   const o = { W: Math.max(3, +$('sprW').value || 24), nH: Math.max(0, Math.round(+$('sprH').value || 0)), V: Math.max(1, +$('sprV').value || 10), T: Math.max(0, +$('sprT').value || 30) };
   const rings = irrRings(), { F, axes } = irrAxes(rings, 'spr', sprRmin()), pick = $('sprAxis').value, list = pick === '' ? axes : [axes[+pick]].filter(Boolean), G = irrGeom(rings, F, 0);
+  // tournière d'AgOpenGPS : les passages s'arrêtent sur son bord intérieur ; nombre de tours = largeur moyenne / rampe
+  const hdOk = rings === S.field.rings && sprHead(), useHd = hdOk && $('sprHd').checked;
+  $('sprHdW').hidden = !hdOk; $('sprH').disabled = useHd;
+  if (useHd) { const hr = sprHead(), K = irrGeom(hr, F, 0), wid = Math.max(0, (C.polygonAreaHa(rings) - C.polygonAreaHa(hr)) * 1e4 / plLen(G.RM[0])); o.clip = K; o.nH = Math.max(1, Math.round(wid / o.W)); o.hdW = wid; }
   const plans = list.map(ax => sprPlan(G, ax, o, F)).filter(Boolean).sort((a, b) => a.cost - b.cost);
-  CMP.irr = { F, plans, cur: 0, kind: 'spr' };
+  CMP.irr = { F, plans, cur: 0, kind: 'spr', o };
   const L = 'ABCDEFGH', b = plans[0];
   $('sprRes').innerHTML = plans.length ? `<div class="scroll"><table><tr><th></th><th>Alignement</th><th>Passages</th><th>Demi-tours</th><th>Bouts en biais</th><th>Passages courts (&lt; 100 m)</th><th>Recouvrement dernière passe</th><th>Temps</th></tr>${plans.map((p, i) => `<tr data-i="${i}" style="cursor:pointer"><td><b>${L[i]}</b>${i === 0 ? ' <span class="pill">conseillée</span>' : ''}</td><td>${esc(p.ax.label)}</td><td>${p.nSeg}</td><td>${p.turns}</td><td>${p.obl}</td><td>${p.short}</td><td>${fmt(p.over, 0)} %</td><td><b>${hm(p.t)}</b> <small>(dont ${hm(p.tTurn)} de demi-tours)</small></td></tr>`).join('')}</table></div>
-    <p class="hint">${plans.length > 1 ? `<b>Proposition A conseillée</b> : ${hm(b.t)} pour ${b.nSeg} passages et ${b.turns} demi-tours${b.obl ? `, dont ${b.obl} bout(s) en biais` : ', tous les bouts d\'équerre'}${plans[1] ? `, soit ${hm(Math.max(0, plans[1].t - b.t))} de moins que la proposition B` : ''}. ` : ''}Sur la carte : <b style="color:#ca8a04">flèches jaunes</b> = sens de travail, <b style="color:#16a34a">point vert</b> = premier passage, <b style="color:#dc2626">point rouge</b> = fin, pointillés = demi-tours. Temps hors remplissages et trajets. Touchez une ligne pour l'afficher.</p>` : '<p class="hint">Aucune bordure exploitable.</p>';
+    <p class="hint">${plans.length > 1 ? `<b>Proposition A conseillée</b> : ${hm(b.t)} pour ${b.nSeg} passages et ${b.turns} demi-tours${b.obl ? `, dont ${b.obl} bout(s) en biais` : ', tous les bouts d\'équerre'}${plans[1] ? `, soit ${hm(Math.max(0, plans[1].t - b.t))} de moins que la proposition B` : ''}. ` : ''}Sur la carte : <b style="color:#ca8a04">flèches jaunes</b> = sens de travail, <b style="color:#16a34a">point vert</b> = premier passage, <b style="color:#dc2626">point rouge</b> = fin, pointillés = demi-tours. Temps hors remplissages et trajets. Touchez une ligne pour l'afficher.${o.clip ? ` Tournière d'AgOpenGPS : ${fmt(o.hdW, 0)} m de large en moyenne, comptée comme ${o.nH} tour(s) de rampe.` : ''}</p>` : '<p class="hint">Aucune bordure exploitable.</p>';
   $('sprRes').querySelectorAll('tr[data-i]').forEach(tr => tr.onclick = () => irrShow(+tr.dataset.i));
   irrShow(0);
 }
+function sprHead() { const f = S.field && (S.fields.find(x => x.id === S.field.id) || S.field); return f && f.headland && f.headland.length ? f.headland : null; }
 function sprFillAxes() { const { axes } = irrAxes(irrRings(), 'spr', sprRmin()), prev = $('sprAxis').value; $('sprAxis').innerHTML = '<option value="">Automatique : toutes les propositions</option>' + axes.map((a, i) => `<option value="${i}">${esc(a.label)}</option>`).join(''); if ([...$('sprAxis').options].some(x => x.value === prev)) $('sprAxis').value = prev; }
 $('cmpSprBtn').onclick = () => { $('cmpSprBox').hidden = !$('cmpSprBox').hidden; if (!$('cmpSprBox').hidden) { $('cmpIrrBox').hidden = true; sprFillAxes(); sprRun(); CMP.maps.forEach(m => m.resize()); } };
 $('sprGo').onclick = () => { sprFillAxes(); sprRun(); };
 $('sprAxis').onchange = sprRun;
-['sprW', 'sprH', 'sprV', 'sprT'].forEach(id => $(id).onchange = sprRun);
+['sprW', 'sprH', 'sprV', 'sprT', 'sprHd'].forEach(id => $(id).onchange = sprRun);
 $('sprC').onchange = () => { sprFillAxes(); sprRun(); };
 $('sprOff').onclick = () => { CMP.irr = null; CMP.irrGeo = null; CMP.maps.forEach(m => m.getSource('irr') && m.getSource('irr').setData(EMPTY)); $('sprRes').innerHTML = ''; $('cmpSprBox').hidden = true; };
 $('sprKml').onclick = () => $('irrKml').onclick();
@@ -3139,7 +3157,7 @@ $('sprKml').onclick = () => $('irrKml').onclick();
 S.fsmaps = []; S.trials = [];
 async function loadTrials() {
   try { const m = await DB.get('meta', 'trials'); S.trials = (m && m.list) || []; } catch (e) { S.trials = []; }
-  try { S.fsmaps = (await DB.all('meta')).filter(x => /^fsmap\|/.test(x.k)); } catch (e) { S.fsmaps = []; }
+  try { const M = await DB.all('meta'); S.fsmaps = M.filter(x => /^fsmap\|/.test(x.k)); S.elevs = M.filter(x => /^elev\|/.test(x.k)); } catch (e) { S.fsmaps = []; S.elevs = []; }
 }
 async function saveTrials() { await DB.put('meta', { k: 'trials', list: S.trials }); }
 const fieldTrials = () => S.field ? S.trials.filter(t => t.fieldId === S.field.id) : [];
