@@ -106,7 +106,7 @@ Le Carnet (onglet Récoltes, tablette du tracteur) lie `Documents\RateController
 
 ## Lignes de guidage AgOpenGPS
 
-Lues à l'import du dossier Fields : `TrackLines.txt` (AOG 5.7 et plus : lignes AB et courbes), `ABLines.txt` et `CurveLines.txt` (anciennes versions), converties avec l'origine du champ (`Field.txt`, StartFix). Gardées dans la parcelle (`guides`, synchronisé). Bouton « Lignes AOG » sur la carte principale (toutes les parcelles) et dans Comparer / Tracés : lignes AB en rose continu, prolongées sur toute la parcelle ; courbes en rose pointillé ; lignes de bordure en violet ; lignes masquées dans AOG non affichées. Toucher une ligne donne son nom. Réglage gardé (localStorage `cp-aog`).
+Lues à l'import du dossier Fields : `TrackLines.txt` (AOG 5.7 et plus : lignes AB et courbes), `ABLines.txt` et `CurveLines.txt` (anciennes versions), converties avec l'origine du champ (`Field.txt`, StartFix). Gardées dans la parcelle (`guides`, synchronisé). Bouton « Lignes AOG » sur la carte principale (parcelle choisie seulement) et dans Comparer / Tracés : lignes AB en rose continu, prolongées sur toute la parcelle ; courbes en rose pointillé ; lignes de bordure en violet ; lignes masquées dans AOG non affichées. Toucher une ligne donne son nom. Réglage gardé (localStorage `cp-aog`).
 
 ## Relief et tournière d'AgOpenGPS
 

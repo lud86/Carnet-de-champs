@@ -312,7 +312,7 @@ async function deleteField(id) {
 
 // ---------- Lignes de guidage AgOpenGPS ----------
 // importées avec le dossier Fields (TrackLines.txt, ABLines.txt, CurveLines.txt) ; lignes AB prolongées sur toute la parcelle.
-// Bouton « Lignes AOG » de la carte : affichées sur la carte principale (toutes les parcelles) et dans Comparer / Tracés.
+// Bouton « Lignes AOG » de la carte : affichées sur la carte principale (parcelle choisie seulement) et dans Comparer / Tracés.
 S.aogOn = (() => { try { return localStorage.getItem('cp-aog') !== '0'; } catch (e) { return true; } })();
 function aogFeatures(f, cur) {
   if (!f || ((!f.guides || !f.guides.length) && !f.headland)) return [];
@@ -327,7 +327,7 @@ function aogFeatures(f, cur) {
   }).concat(hd);
 }
 function aogShow() {
-  const fc = { type: 'FeatureCollection', features: S.fields.flatMap(f => aogFeatures(f, S.field && f.id === S.field.id)) };
+  const sel = S.field && (S.fields.find(f => f.id === S.field.id) || S.field), fc = { type: 'FeatureCollection', features: sel ? aogFeatures(sel, true) : [] }; // seulement la parcelle choisie
   if (map.getSource && map.getSource('aog')) { map.getSource('aog').setData(fc); map.setLayoutProperty('aog-line', 'visibility', S.aogOn ? 'visible' : 'none'); }
   const cf = S.field && (S.fields.find(f => f.id === S.field.id) || S.field), cur = { type: 'FeatureCollection', features: cf ? aogFeatures(cf, CMP.aogEd ? 'edit' : true) : [] };
   (typeof CMP !== 'undefined' ? CMP.maps : []).forEach(m => { if (m.getSource('aog')) { m.getSource('aog').setData(cur); m.setLayoutProperty('aog-line', 'visibility', S.aogOn ? 'visible' : 'none'); } });
