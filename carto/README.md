@@ -91,3 +91,7 @@ Biomasse, blé fin montaison : import de la carte Farmstar (shapefile .zip ou Ge
 ## Applications RateController
 
 Le Carnet (onglet Récoltes, tablette du tracteur) lie `Documents\RateController` et lit `Jobs\*\RateData.csv` (un point par seconde : position, AppliedRate1…5, largeur) et le profil (`Profiles\*\*.rcs` : nom du produit, unité). Par champ, jour et produit : surface (distance × largeur), quantité, dose moyenne et grille 10 m (base64, `scale` si dose > 254), dans `applications` du fichier du Carnet. Carto Plaine les montre dans Comparer (« Application <date> », couche « Dose appliquée »).
+
+## Passages d'irrigation
+
+Écran Comparer, bouton « Irrigation » : distance à la bordure, largeur maximale entre passages, alignement (bordures principales du contour simplifié, ou axe du plus petit rectangle englobant ; « Automatique » les essaie toutes). Passages parallèles, premier à la distance choisie de la bordure de référence, écartement régulier ≤ largeur max, arrêt à la même distance des bouts ; contour de la zone dessinée s'il y en a une. Classement : nombre de passages, passages courts (< 150 m), surface à plus de largeur/2 d'un passage, longueur totale ; la première proposition est conseillée. Export KML des passages.

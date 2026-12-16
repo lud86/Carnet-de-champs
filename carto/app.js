@@ -2605,6 +2605,10 @@ function cmpMap(el) {
     m.addLayer({ id: 'zone-fill', type: 'fill', source: 'zone', filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'fill-color': '#2b6cb0', 'fill-opacity': 0.18 } });
     m.addLayer({ id: 'zone-line', type: 'line', source: 'zone', filter: ['!=', ['geometry-type'], 'Point'], paint: { 'line-color': '#1d4ed8', 'line-width': 2.5, 'line-dasharray': [2, 1] } });
     m.addLayer({ id: 'zone-pt', type: 'circle', source: 'zone', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-radius': 4, 'circle-color': '#fff', 'circle-stroke-color': '#1d4ed8', 'circle-stroke-width': 2 } });
+    m.addSource('irr', { type: 'geojson', data: CMP.irrGeo || EMPTY });
+    m.addLayer({ id: 'irr-edge', type: 'line', source: 'irr', filter: ['==', ['get', 'k'], 'edge'], paint: { 'line-color': '#f97316', 'line-width': 5, 'line-opacity': 0.9 } });
+    m.addLayer({ id: 'irr-line', type: 'line', source: 'irr', filter: ['==', ['get', 'k'], 'pass'], paint: { 'line-color': '#1d4ed8', 'line-width': 3 } });
+    m.addLayer({ id: 'irr-end', type: 'circle', source: 'irr', filter: ['==', ['get', 'k'], 'end'], paint: { 'circle-radius': 4, 'circle-color': '#1d4ed8', 'circle-stroke-color': '#fff', 'circle-stroke-width': 1.5 } });
     m.addSource('iso', { type: 'geojson', data: EMPTY });
     m.addLayer({ id: 'iso-fill', type: 'fill', source: 'iso', filter: ['==', ['get', 'k'], 'p'], paint: { 'fill-color': ['get', 'c'], 'fill-opacity': 0.22 } });
     m.addLayer({ id: 'iso-pline', type: 'line', source: 'iso', filter: ['==', ['get', 'k'], 'p'], paint: { 'line-color': ['get', 'c'], 'line-width': 2.5 } });
@@ -2682,7 +2686,7 @@ $('cmpDrawOk').onclick = cmpZoneEnd;
 $('cmpDrawClear').onclick = () => { $('cmpSave').hidden = true; if ($('cmpTrials').value) $('cmpTrials').value = ''; CMP.drawing = false; CMP.zone = []; $('cmpDraw').classList.remove('on'); $('cmpDrawOk').hidden = true; $('cmpDrawClear').hidden = true; $('cmpZone').hidden = true; CMP.maps.forEach(m => m.doubleClickZoom.enable()); cmpZoneShow(); };
 $('cmpSelA').onchange = () => { cmpRender(0); if (CMP.last) cmpProbe(CMP.last); if (!CMP.drawing && CMP.zone.length >= 3) cmpZoneStats(); };
 $('cmpSelB').onchange = () => { cmpRender(1); if (CMP.last) cmpProbe(CMP.last); if (!CMP.drawing && CMP.zone.length >= 3) cmpZoneStats(); };
-$('cmpClose').onclick = () => { $('cmpIsoOff').click(); $('cmpDrawClear').click(); $('cmp').hidden = true; CMP.maps.forEach(m => m.remove()); CMP.maps = []; };
+$('cmpClose').onclick = () => { $('irrOff').click(); $('cmpIsoOff').click(); $('cmpDrawClear').click(); $('cmp').hidden = true; CMP.maps.forEach(m => m.remove()); CMP.maps = []; };
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('cmp').hidden) $('cmpClose').click(); });
 
 
@@ -2756,6 +2760,105 @@ $('cmpIsoBtn').onclick = () => { $('cmpIsoBox').hidden = !$('cmpIsoBox').hidden;
 $('cmpIsoGo').onclick = cmpIsolation;
 $('cmpIsoF').onchange = cmpIsolation;
 $('cmpIsoOff').onclick = () => { CMP.iso = null; CMP.maps.forEach(m => m.getSource('iso') && m.getSource('iso').setData(EMPTY)); $('cmpIso').innerHTML = ''; $('cmpIsoBox').hidden = true; };
+
+// ---------- Passages d'irrigation (Comparer) ----------
+// Plusieurs propositions : passages parallèles à une bordure (ou au plus petit rectangle englobant), premier passage à
+// d m de la bordure, écartement régulier ≤ largeur max, bouts arrêtés à d m du bord. Choix : peu de passages,
+// peu de passages courts, peu de surface trop loin d'un passage (> largeur/2), peu de longueur totale.
+CMP.irr = null; CMP.irrGeo = null;
+function irrFrame(rings) {
+  const P = rings[0], lat0 = P.reduce((s, p) => s + p[1], 0) / P.length, lon0 = P.reduce((s, p) => s + p[0], 0) / P.length;
+  const mx = C.mPerDegLon(lat0), my = C.mPerDegLat(lat0);
+  return { to: p => [(p[0] - lon0) * mx, (p[1] - lat0) * my], from: q => [q[0] / mx + lon0, q[1] / my + lat0] };
+}
+function dpSimplify(pts, tol) {
+  if (pts.length < 3) return pts.slice();
+  const d2 = (p, a, b) => { const dx = b[0] - a[0], dy = b[1] - a[1], L = dx * dx + dy * dy || 1e-9, t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L)); return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy); };
+  let im = 0, dm = 0; for (let i = 1; i < pts.length - 1; i++) { const d = d2(pts[i], pts[0], pts[pts.length - 1]); if (d > dm) { dm = d; im = i; } }
+  if (dm <= tol) return [pts[0], pts[pts.length - 1]];
+  const A = dpSimplify(pts.slice(0, im + 1), tol), B = dpSimplify(pts.slice(im), tol);
+  return A.slice(0, -1).concat(B);
+}
+const compass = a => { let d = ((90 - a * 180 / Math.PI) % 180 + 180) % 180; return d < 22.5 || d >= 157.5 ? 'Nord-Sud' : d < 67.5 ? 'NE-SO' : d < 112.5 ? 'Est-Ouest' : 'NO-SE'; };
+function irrAxes(rings) {
+  const F = irrFrame(rings), P = rings[0].map(F.to), S0 = dpSimplify(P, 8), E = [];
+  for (let i = 0; i < S0.length - 1; i++) { const a = S0[i], b = S0[i + 1], L = Math.hypot(b[0] - a[0], b[1] - a[1]); if (L >= 30) E.push({ a, b, L, ang: Math.atan2(b[1] - a[1], b[0] - a[0]) }); }
+  E.sort((p, q) => q.L - p.L);
+  const out = [], same = (x, y) => { let d = Math.abs(((x - y) % Math.PI + Math.PI) % Math.PI); return Math.min(d, Math.PI - d) < 8 * Math.PI / 180; };
+  for (const e of E) { if (out.some(o => o.edge && same(o.ang, e.ang))) continue; out.push({ edge: [e.a, e.b], ang: e.ang, label: `Bordure de ${Math.round(e.L)} m (${compass(e.ang)})` }); if (out.length >= 4) break; }
+  // plus petit rectangle englobant (enveloppe convexe, calipers)
+  const H = (() => { const p = P.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]), cr = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]), lo = [], up = [];
+    for (const q of p) { while (lo.length >= 2 && cr(lo[lo.length - 2], lo[lo.length - 1], q) <= 0) lo.pop(); lo.push(q); }
+    for (const q of p.reverse()) { while (up.length >= 2 && cr(up[up.length - 2], up[up.length - 1], q) <= 0) up.pop(); up.push(q); }
+    return lo.slice(0, -1).concat(up.slice(0, -1)); })();
+  let best = null;
+  for (let i = 0; i < H.length; i++) { const a = H[i], b = H[(i + 1) % H.length], ang = Math.atan2(b[1] - a[1], b[0] - a[0]), c = Math.cos(ang), sn = Math.sin(ang);
+    let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; for (const q of H) { const xr = q[0] * c + q[1] * sn, yr = -q[0] * sn + q[1] * c; x0 = Math.min(x0, xr); x1 = Math.max(x1, xr); y0 = Math.min(y0, yr); y1 = Math.max(y1, yr); }
+    const A = (x1 - x0) * (y1 - y0); if (!best || A < best.A) best = { A, ang: (x1 - x0) >= (y1 - y0) ? ang : ang + Math.PI / 2 }; }
+  if (best && !out.some(o => same(o.ang, best.ang))) out.push({ edge: null, ang: best.ang, label: `Axe de la parcelle (${compass(best.ang)})` });
+  return { F, axes: out };
+}
+function irrPlan(rings, ax, d, W, F) {
+  const c = Math.cos(ax.ang), sn = Math.sin(ax.ang), rot = q => [q[0] * c + q[1] * sn, -q[0] * sn + q[1] * c], unrot = q => [q[0] * c - q[1] * sn, q[0] * sn + q[1] * c];
+  const R = rings.map(r => r.map(p => rot(F.to(p))));
+  let ymin = 1e9, ymax = -1e9; for (const q of R[0]) { ymin = Math.min(ymin, q[1]); ymax = Math.max(ymax, q[1]); }
+  let first, last;
+  if (ax.edge) { const ye = (rot(ax.edge[0])[1] + rot(ax.edge[1])[1]) / 2; if (ye - ymin <= ymax - ye) { first = ye + d; last = ymax - d; } else { first = ye - d; last = ymin + d; } }
+  else { first = ymin + d; last = ymax - d; }
+  const span = last - first, n = Math.abs(span) < 1 || Math.sign(span) !== Math.sign(last - first) ? 1 : Math.ceil(Math.abs(span) / W - 1e-6) + 1;
+  const ys = n === 1 ? [(ymin + ymax) / 2 > Math.min(first, last) && (ymin + ymax) / 2 < Math.max(first, last) ? (first + last) / 2 : (ymin + ymax) / 2] : Array.from({ length: n }, (_, i) => first + span * i / (n - 1));
+  const sp = n > 1 ? Math.abs(span) / (n - 1) : 0, segs = [];
+  ys.forEach((y, li) => {
+    const xs = []; for (const r of R) for (let i = 0; i < r.length - 1; i++) { const a = r[i], b = r[i + 1]; if ((a[1] <= y && b[1] > y) || (b[1] <= y && a[1] > y)) xs.push(a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1])); }
+    xs.sort((p, q) => p - q);
+    for (let i = 0; i + 1 < xs.length; i += 2) { const x0 = xs[i] + d, x1 = xs[i + 1] - d; if (x1 - x0 >= 20) segs.push({ lane: li, y, x0, x1 }); }
+  });
+  // surface trop loin d'un passage (> W/2) sur la grille de la parcelle
+  let tot = 0, far = 0; const g = S.g;
+  for (let j = 0; j < g.ny; j += 1) for (let i = 0; i < g.nx; i += 1) { const k = j * g.nx + i; if (!S.mask[k]) continue; const cc = C.cellCenter(g, i, j), q = rot(F.to(cc)); tot++;
+    let m = Infinity; for (const sg of segs) { const dx = q[0] < sg.x0 ? sg.x0 - q[0] : q[0] > sg.x1 ? q[0] - sg.x1 : 0, dd = Math.hypot(dx, q[1] - sg.y); if (dd < m) m = dd; }
+    if (m > W / 2 + 1) far++; }
+  const len = segs.reduce((s, x) => s + x.x1 - x.x0, 0), short = segs.filter(x => x.x1 - x.x0 < 150).length;
+  const lines = segs.map(sg => [unrot([sg.x0, sg.y]), unrot([sg.x1, sg.y])].map(F.from));
+  return { ax, n: ys.length, nSeg: segs.length, sp, len, short, farPct: tot ? far / tot * 100 : 0, lines, cost: segs.length * 10 + short * 15 + (tot ? far / tot * 100 : 0) * 4 + len / 1000 };
+}
+function irrShow(i) {
+  const P = CMP.irr && CMP.irr.plans[i]; if (!P) return;
+  CMP.irr.cur = i;
+  const F = CMP.irr.F, feats = [];
+  if (P.ax.edge) feats.push({ type: 'Feature', properties: { k: 'edge' }, geometry: { type: 'LineString', coordinates: P.ax.edge.map(F.from) } });
+  P.lines.forEach(l => { feats.push({ type: 'Feature', properties: { k: 'pass' }, geometry: { type: 'LineString', coordinates: l } }); l.forEach(p => feats.push({ type: 'Feature', properties: { k: 'end' }, geometry: { type: 'Point', coordinates: p } })); });
+  CMP.irrGeo = { type: 'FeatureCollection', features: feats };
+  CMP.maps.forEach(m => m.getSource('irr') && m.getSource('irr').setData(CMP.irrGeo));
+  document.querySelectorAll('#irrRes tr[data-i]').forEach(tr => tr.classList.toggle('on', +tr.dataset.i === i));
+}
+function irrRings() { return CMP.zone.length >= 3 && !CMP.drawing ? [C.closeRing(CMP.zone.slice())] : S.field.rings; }
+function irrFillAxes() {
+  const { axes } = irrAxes(irrRings()), prev = $('irrAxis').value;
+  $('irrAxis').innerHTML = '<option value="">Automatique : toutes les propositions</option>' + axes.map((a, i) => `<option value="${i}">${esc(a.label)}</option>`).join('');
+  if ([...$('irrAxis').options].some(o => o.value === prev)) $('irrAxis').value = prev;
+}
+function irrRun() {
+  const d = Math.max(0, +$('irrD').value || 0), W = Math.max(5, +$('irrW').value || 72), rings = irrRings(), { F, axes } = irrAxes(rings);
+  const pick = $('irrAxis').value, list = pick === '' ? axes : [axes[+pick]].filter(Boolean);
+  const plans = list.map(ax => irrPlan(rings, ax, d, W, F)).sort((a, b) => a.cost - b.cost);
+  CMP.irr = { F, plans, cur: 0 };
+  const L = 'ABCDEFG';
+  $('irrRes').innerHTML = plans.length ? `<div class="scroll"><table><tr><th></th><th>Alignement</th><th>Passages</th><th>Écartement</th><th>Longueur totale</th><th>Passages courts (&lt; 150 m)</th><th>Surface hors portée</th></tr>${plans.map((p, i) => `<tr data-i="${i}" style="cursor:pointer"><td><b>${L[i]}</b>${i === 0 ? ' <span class="pill">conseillée</span>' : ''}</td><td>${esc(p.ax.label)}</td><td>${p.nSeg}${p.nSeg !== p.n ? ` <small>(${p.n} lignes)</small>` : ''}</td><td>${p.n > 1 ? fmt(p.sp, 1) + ' m' : '–'}</td><td>${fmt(p.len / 1000, 2)} km</td><td>${p.short}</td><td>${fmt(p.farPct, 1)} %</td></tr>`).join('')}</table></div>
+    <p class="hint">${plans.length > 1 ? `<b>Proposition A conseillée</b> : ${plans[0].nSeg} passages de ${fmt(plans[0].len / plans[0].nSeg, 0)} m en moyenne, ${plans[0].short ? plans[0].short + ' court(s)' : 'aucun court'}, ${fmt(plans[0].farPct, 1)} % de la surface à plus de ${fmt(W / 2, 0)} m d'un passage. ` : ''}Touchez une ligne pour l'afficher. Le classement privilégie le moins de passages (moins de déplacements de l'enrouleur), puis le moins de passages courts et de surface hors portée.</p>` : '<p class="hint">Aucune bordure exploitable.</p>';
+  $('irrRes').querySelectorAll('tr[data-i]').forEach(tr => tr.onclick = () => irrShow(+tr.dataset.i));
+  irrShow(0);
+}
+$('cmpIrrBtn').onclick = () => { $('cmpIrrBox').hidden = !$('cmpIrrBox').hidden; if (!$('cmpIrrBox').hidden) { irrFillAxes(); irrRun(); CMP.maps.forEach(m => m.resize()); } };
+$('irrGo').onclick = () => { irrFillAxes(); irrRun(); };
+$('irrAxis').onchange = irrRun;
+$('irrOff').onclick = () => { CMP.irr = null; CMP.irrGeo = null; CMP.maps.forEach(m => m.getSource('irr') && m.getSource('irr').setData(EMPTY)); $('irrRes').innerHTML = ''; $('cmpIrrBox').hidden = true; };
+$('irrKml').onclick = () => {
+  const P = CMP.irr && CMP.irr.plans[CMP.irr.cur]; if (!P) return flash('Tracez d\'abord les passages.');
+  const pm = P.lines.map((l, i) => `<Placemark><name>Passage ${i + 1}</name><LineString><coordinates>${l.map(p => p[0].toFixed(7) + ',' + p[1].toFixed(7) + ',0').join(' ')}</coordinates></LineString></Placemark>`).join('');
+  const kml = `<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>Passages irrigation ${esc(S.field.name)}</name>${pm}</Document></kml>`;
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([kml], { type: 'application/vnd.google-earth.kml+xml' })); a.download = `passages-irrigation-${S.field.name.replace(/[^\w-]+/g, '_')}.kml`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+};
 // ---------- Carte Farmstar importée, zones et bandes d'essai enregistrées ----------
 // carte Farmstar : polygones ou points avec une dose, ramenés sur la grille de la parcelle (meta 'fsmap|parcelle|campagne')
 // essais : zones dessinées et bandes, gardées par parcelle (meta 'trials'), synchronisées, comparables au rendement
