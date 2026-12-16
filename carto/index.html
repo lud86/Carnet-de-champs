@@ -125,10 +125,12 @@ th{font-weight:600;color:var(--mute)}
     <div class="row" style="margin:0;align-items:flex-end;gap:8px;flex-wrap:wrap">
       <div style="flex:0 0 auto"><label for="irrD" style="margin-top:0">Distance à la bordure (m)</label><input type="number" id="irrD" value="36" min="0" max="200" step="1" style="width:110px"></div>
       <div style="flex:0 0 auto"><label for="irrW" style="margin-top:0">Largeur max entre passages (m)</label><input type="number" id="irrW" value="72" min="10" max="200" step="1" style="width:110px"></div>
+      <div style="flex:0 0 auto"><label for="irrR" style="margin-top:0">Portée du canon (m)</label><input type="number" id="irrR" value="45" min="10" max="120" step="1" style="width:100px"></div>
+      <div style="flex:0 0 auto"><label for="irrC" style="margin-top:0">Rayon mini des courbes (m)</label><input type="number" id="irrC" value="1000" min="0" max="10000" step="50" style="width:110px" title="Vide ou 0 : pas de courbe"></div>
       <div style="flex:1 1 200px"><label for="irrAxis" style="margin-top:0">Alignement</label><select id="irrAxis"></select></div>
       <button class="btn small" id="irrGo" style="flex:0 0 auto">Tracer</button><button class="btn small ghost" id="irrKml" style="flex:0 0 auto">Exporter KML</button><button class="btn small ghost" id="irrOff" style="flex:0 0 auto">Retirer</button>
     </div>
-    <p class="hint" style="margin:4px 0">Passages parallèles à une bordure (ou à l'axe du plus petit rectangle englobant la parcelle) : le premier à la distance choisie de la bordure, tous espacés au plus de la largeur maximale, l'enrouleur s'arrêtant à la même distance des bouts. La zone dessinée sert de contour si elle existe. En orange : la bordure de référence.</p>
+    <p class="hint" style="margin:4px 0">Passages parallèles à une bordure (ou à l'axe du plus petit rectangle englobant la parcelle), ou en courbe très douce le long d'une bordure courbe (rayon mini réglable ; 0 = pas de courbe) : le premier à la distance choisie de la bordure, tous espacés au plus de la largeur maximale, l'enrouleur s'arrêtant à la même distance des bouts. Chaque passage arrose jusqu'à la portée du canon, sur les côtés et au-delà des bouts. La zone dessinée sert de contour si elle existe. En orange : la bordure de référence.</p>
     <div id="irrRes"></div>
   </div>
   <div class="cmp-zone" id="cmpSprBox" hidden>
@@ -137,10 +139,11 @@ th{font-weight:600;color:var(--mute)}
       <div style="flex:0 0 auto"><label for="sprH" style="margin-top:0">Tours de tournière</label><input type="number" id="sprH" value="1" min="0" max="4" step="1" style="width:80px"></div>
       <div style="flex:0 0 auto"><label for="sprV" style="margin-top:0">Vitesse (km/h)</label><input type="number" id="sprV" value="10" min="3" max="30" step="0.5" style="width:80px"></div>
       <div style="flex:0 0 auto"><label for="sprT" style="margin-top:0">Demi-tour (s)</label><input type="number" id="sprT" value="30" min="5" max="180" step="5" style="width:80px"></div>
+      <div style="flex:0 0 auto"><label for="sprC" style="margin-top:0">Rayon mini des courbes (m)</label><input type="number" id="sprC" value="40" min="0" max="2000" step="5" style="width:100px" title="Vide ou 0 : pas de courbe"></div>
       <div style="flex:1 1 200px"><label for="sprAxis" style="margin-top:0">Alignement</label><select id="sprAxis"></select></div>
       <button class="btn small" id="sprGo" style="flex:0 0 auto">Tracer</button><button class="btn small ghost" id="sprKml" style="flex:0 0 auto">Exporter KML</button><button class="btn small ghost" id="sprOff" style="flex:0 0 auto">Retirer</button>
     </div>
-    <p class="hint" style="margin:4px 0">Passages (jalonnage) parallèles à une bordure, le premier à une demi-rampe du bord, puis tous les largeur de rampe ; ils s'arrêtent sur la tournière (largeur de rampe × nombre de tours). Temps = passages et tournière à la vitesse choisie + demi-tours ; un demi-tour sur un bout en biais compte 1,5 fois plus. En orange : la bordure de référence.</p>
+    <p class="hint" style="margin:4px 0">Passages (jalonnage) parallèles à une bordure, ou en courbe le long d'une bordure courbe (rayon mini réglable ; 0 = pas de courbe), le premier à une demi-rampe du bord, puis tous les largeur de rampe ; ils s'arrêtent sur la tournière (largeur de rampe × nombre de tours). Temps = passages et tournière à la vitesse choisie + demi-tours ; un demi-tour sur un bout en biais compte 1,5 fois plus. En orange : la bordure de référence.</p>
     <div id="sprRes"></div>
   </div>
   <div class="cmp-zone" id="cmpIsoBox" hidden>
@@ -373,7 +376,7 @@ th{font-weight:600;color:var(--mute)}
           </div>
           <div class="scroll" id="sampleList"></div>
         </div>
-        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-16-2</p>
+        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-16-3</p>
       </div>
     </section>
 
@@ -540,7 +543,7 @@ th{font-weight:600;color:var(--mute)}
 <script src="lib/proj4.js"></script>
 <script src="lib/shp.min.js"></script>
 <script src="lib/jszip.min.js"></script>
-<script src="core.js?v=2026-12-16-2"></script>
-<script src="app.js?v=2026-12-16-2"></script>
+<script src="core.js?v=2026-12-16-3"></script>
+<script src="app.js?v=2026-12-16-3"></script>
 </body>
 </html>

@@ -2606,6 +2606,8 @@ function cmpMap(el) {
     m.addLayer({ id: 'zone-line', type: 'line', source: 'zone', filter: ['!=', ['geometry-type'], 'Point'], paint: { 'line-color': '#1d4ed8', 'line-width': 2.5, 'line-dasharray': [2, 1] } });
     m.addLayer({ id: 'zone-pt', type: 'circle', source: 'zone', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-radius': 4, 'circle-color': '#fff', 'circle-stroke-color': '#1d4ed8', 'circle-stroke-width': 2 } });
     m.addSource('irr', { type: 'geojson', data: CMP.irrGeo || EMPTY });
+    m.addLayer({ id: 'irr-dry', type: 'fill', source: 'irr', filter: ['==', ['get', 'k'], 'dry'], paint: { 'fill-color': '#dc2626', 'fill-opacity': 0.55 } });
+    m.addLayer({ id: 'irr-wet', type: 'fill', source: 'irr', filter: ['==', ['get', 'k'], 'wet'], paint: { 'fill-color': '#f59e0b', 'fill-opacity': 0.3 } });
     m.addLayer({ id: 'irr-edge', type: 'line', source: 'irr', filter: ['==', ['get', 'k'], 'edge'], paint: { 'line-color': '#f97316', 'line-width': 5, 'line-opacity': 0.9 } });
     m.addLayer({ id: 'irr-line', type: 'line', source: 'irr', filter: ['==', ['get', 'k'], 'pass'], paint: { 'line-color': '#1d4ed8', 'line-width': 3 } });
     m.addLayer({ id: 'irr-end', type: 'circle', source: 'irr', filter: ['==', ['get', 'k'], 'end'], paint: { 'circle-radius': 4, 'circle-color': '#1d4ed8', 'circle-stroke-color': '#fff', 'circle-stroke-width': 1.5 } });
@@ -2762,9 +2764,10 @@ $('cmpIsoF').onchange = cmpIsolation;
 $('cmpIsoOff').onclick = () => { CMP.iso = null; CMP.maps.forEach(m => m.getSource('iso') && m.getSource('iso').setData(EMPTY)); $('cmpIso').innerHTML = ''; $('cmpIsoBox').hidden = true; };
 
 // ---------- Passages d'irrigation (Comparer) ----------
-// Plusieurs propositions : passages parallèles à une bordure (ou au plus petit rectangle englobant), premier passage à
-// d m de la bordure, écartement régulier ≤ largeur max, bouts arrêtés à d m du bord. Choix : peu de passages,
-// peu de passages courts, peu de surface trop loin d'un passage (> largeur/2), peu de longueur totale.
+// Plusieurs propositions : passages parallèles à une bordure (ou au plus petit rectangle englobant), ou courbes le long
+// d'une bordure courbe (rayon mini réglable, très grand pour l'enrouleur). Premier passage à d m de la bordure,
+// écartement régulier ≤ largeur max, bouts arrêtés à d m du bord. Couverture : chaque passage arrose jusqu'à la portée
+// du canon (de chaque côté et au-delà des bouts) → surface non arrosée (pointes, bouts) et surface arrosée hors contour.
 CMP.irr = null; CMP.irrGeo = null;
 function irrFrame(rings) {
   const P = rings[0], lat0 = P.reduce((s, p) => s + p[1], 0) / P.length, lon0 = P.reduce((s, p) => s + p[0], 0) / P.length;
@@ -2780,7 +2783,61 @@ function dpSimplify(pts, tol) {
   return A.slice(0, -1).concat(B);
 }
 const compass = a => { let d = ((90 - a * 180 / Math.PI) % 180 + 180) % 180; return d < 22.5 || d >= 157.5 ? 'Nord-Sud' : d < 67.5 ? 'NE-SO' : d < 112.5 ? 'Est-Ouest' : 'NO-SE'; };
-function irrAxes(rings) {
+// géométrie plane (mètres)
+function segD(q, a, b) { const dx = b[0] - a[0], dy = b[1] - a[1], L = dx * dx + dy * dy || 1e-9, t = Math.max(0, Math.min(1, ((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / L)); return Math.hypot(q[0] - a[0] - t * dx, q[1] - a[1] - t * dy); }
+function polyD(q, P) { let m = Infinity; for (let i = 0; i < P.length - 1; i++) { const d = segD(q, P[i], P[i + 1]); if (d < m) m = d; } return m; }
+function sDist(q, P) { // distance signée (> 0 à gauche du sens de P)
+  let m = Infinity, s = 1;
+  for (let i = 0; i < P.length - 1; i++) { const a = P[i], b = P[i + 1], d = segD(q, a, b); if (d < m) { m = d; s = (b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0]) >= 0 ? 1 : -1; } }
+  return m * s;
+}
+function pipM(q, RM) { let ins = false; for (const r of RM) for (let i = 0, j = r.length - 1; i < r.length; j = i++) { const a = r[i], b = r[j]; if ((a[1] > q[1]) !== (b[1] > q[1]) && q[0] < (b[0] - a[0]) * (q[1] - a[1]) / (b[1] - a[1]) + a[0]) ins = !ins; } return ins; }
+function plLen(P) { let s = 0; for (let i = 0; i < P.length - 1; i++) s += Math.hypot(P[i + 1][0] - P[i][0], P[i + 1][1] - P[i][1]); return s; }
+function resample(P, h) {
+  const out = [P[0]]; let carry = 0;
+  for (let i = 0; i < P.length - 1; i++) { const a = P[i], b = P[i + 1], L = Math.hypot(b[0] - a[0], b[1] - a[1]); let t = h - carry;
+    while (t <= L) { out.push([a[0] + (b[0] - a[0]) * t / L, a[1] + (b[1] - a[1]) * t / L]); t += h; } carry = L - (t - h); }
+  const e = P[P.length - 1], l = out[out.length - 1]; if (Math.hypot(e[0] - l[0], e[1] - l[1]) > h * 0.3) out.push(e);
+  return out;
+}
+// bordures courbes : suites de côtés sans angle vif (> maxTurn), assez longues et vraiment courbées (flèche ≥ 6 m)
+function curveChains(RM0, maxTurn) {
+  let P = dpSimplify(RM0, 2); if (P.length > 2 && Math.hypot(P[0][0] - P[P.length - 1][0], P[0][1] - P[P.length - 1][1]) < 0.5) P = P.slice(0, -1);
+  const m = P.length; if (m < 4) return [];
+  const turn = i => { const a = P[(i - 1 + m) % m], b = P[i], c = P[(i + 1) % m], t = Math.atan2(c[1] - b[1], c[0] - b[0]) - Math.atan2(b[1] - a[1], b[0] - a[0]); return Math.abs(Math.atan2(Math.sin(t), Math.cos(t))); };
+  const corners = []; for (let i = 0; i < m; i++) if (turn(i) > maxTurn) corners.push(i);
+  if (!corners.length) corners.push(0);
+  const out = [];
+  for (let k = 0; k < corners.length; k++) {
+    const c0 = corners[k], c1 = corners[(k + 1) % corners.length], ch = [];
+    for (let i = c0; ; i = (i + 1) % m) { ch.push(P[i]); if (ch.length > 1 && i === c1) break; if (ch.length > m + 1) break; }
+    const L = plLen(ch), A = ch[0], B = ch[ch.length - 1]; let sag = 0; for (const q of ch) sag = Math.max(sag, segD(q, A, B));
+    if (L >= 150 && sag >= 6) out.push({ ch, L });
+  }
+  return out.sort((a, b) => b.L - a.L).slice(0, 2);
+}
+// référence courbe : arc de cercle (irrigation, rayon ≥ Rmin) ou bordure lissée (pulvérisateur), prolongée en ligne droite
+function curveRef(ch, Rmin, mode, diam) {
+  let P;
+  if (mode === 'irr') {
+    const A = ch[0], B = ch[ch.length - 1], c = Math.hypot(B[0] - A[0], B[1] - A[1]), u0 = [-(B[1] - A[1]) / c, (B[0] - A[0]) / c];
+    let h = 0; for (const q of ch) { const v = (q[0] - A[0]) * u0[0] + (q[1] - A[1]) * u0[1]; if (Math.abs(v) > Math.abs(h)) h = v; }
+    const sg = Math.sign(h) || 1, u = [u0[0] * sg, u0[1] * sg]; h = Math.abs(h);
+    let R = (c * c / 4 + h * h) / (2 * h); if (R < Rmin) { R = Math.max(Rmin, c / 2 + 1e-6); h = R - Math.sqrt(R * R - c * c / 4); }
+    if (h < 3) return null;
+    const Mc = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2], O = [Mc[0] - u[0] * (R - h), Mc[1] - u[1] * (R - h)], th = Math.atan2(u[1], u[0]), ph = Math.asin(Math.min(1, c / 2 / R));
+    const n = Math.max(8, Math.ceil(2 * ph * R / 4)); P = Array.from({ length: n + 1 }, (_, i) => { const t = th - ph + 2 * ph * i / n; return [O[0] + R * Math.cos(t), O[1] + R * Math.sin(t)]; });
+    if (Math.hypot(P[0][0] - A[0], P[0][1] - A[1]) > Math.hypot(P[0][0] - B[0], P[0][1] - B[1])) P.reverse();
+    P = resample(P, 4);
+  } else {
+    P = resample(ch, 4); const w = Math.max(1, Math.min(30, Math.round(Rmin / 8)));
+    for (let pass = 0; pass < 3; pass++) P = P.map((p, i) => { if (i === 0 || i === P.length - 1) return p; const a = Math.max(0, i - w), b = Math.min(P.length - 1, i + w); let x = 0, y = 0; for (let j = a; j <= b; j++) { x += P[j][0]; y += P[j][1]; } return [x / (b - a + 1), y / (b - a + 1)]; });
+  }
+  const t0 = [P[0][0] - P[1][0], P[0][1] - P[1][1]], t1 = [P[P.length - 1][0] - P[P.length - 2][0], P[P.length - 1][1] - P[P.length - 2][1]], n0 = Math.hypot(...t0), n1 = Math.hypot(...t1);
+  const ext0 = [P[0][0] + t0[0] / n0 * diam, P[0][1] + t0[1] / n0 * diam], ext1 = [P[P.length - 1][0] + t1[0] / n1 * diam, P[P.length - 1][1] + t1[1] / n1 * diam];
+  return resample([ext0].concat(P, [ext1]), 4);
+}
+function irrAxes(rings, mode, Rmin) {
   const F = irrFrame(rings), P = rings[0].map(F.to), S0 = dpSimplify(P, 8), E = [];
   for (let i = 0; i < S0.length - 1; i++) { const a = S0[i], b = S0[i + 1], L = Math.hypot(b[0] - a[0], b[1] - a[1]); if (L >= 30) E.push({ a, b, L, ang: Math.atan2(b[1] - a[1], b[0] - a[0]) }); }
   E.sort((p, q) => q.L - p.L);
@@ -2796,113 +2853,211 @@ function irrAxes(rings) {
     let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; for (const q of H) { const xr = q[0] * c + q[1] * sn, yr = -q[0] * sn + q[1] * c; x0 = Math.min(x0, xr); x1 = Math.max(x1, xr); y0 = Math.min(y0, yr); y1 = Math.max(y1, yr); }
     const A = (x1 - x0) * (y1 - y0); if (!best || A < best.A) best = { A, ang: (x1 - x0) >= (y1 - y0) ? ang : ang + Math.PI / 2 }; }
   if (best && !out.some(o => same(o.ang, best.ang))) out.push({ edge: null, ang: best.ang, label: `Axe de la parcelle (${compass(best.ang)})` });
+  // courbes
+  if (Rmin > 0) {
+    let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; for (const q of P) { x0 = Math.min(x0, q[0]); x1 = Math.max(x1, q[0]); y0 = Math.min(y0, q[1]); y1 = Math.max(y1, q[1]); }
+    const diam = Math.hypot(x1 - x0, y1 - y0) + 50;
+    for (const c of curveChains(P, (mode === 'irr' ? 25 : 40) * Math.PI / 180)) {
+      const ref = curveRef(c.ch, Rmin, mode, diam); if (!ref) continue;
+      const A = c.ch[0], B = c.ch[c.ch.length - 1], ang = Math.atan2(B[1] - A[1], B[0] - A[0]);
+      out.push({ curve: c.ch, ref, ang, rmin: Rmin, label: `Courbe le long de la bordure de ${Math.round(c.L)} m (${compass(ang)})` });
+    }
+    const cv = out.filter(o => o.curve);
+    for (let i = out.length - 1; i >= 0; i--) { const e = out[i].edge; if (e && cv.some(c => polyD(e[0], c.curve) < 3 && polyD(e[1], c.curve) < 3)) out.splice(i, 1); }
+  }
   return { F, axes: out };
 }
-function irrPlan(rings, ax, d, W, F) {
-  const c = Math.cos(ax.ang), sn = Math.sin(ax.ang), rot = q => [q[0] * c + q[1] * sn, -q[0] * sn + q[1] * c], unrot = q => [q[0] * c - q[1] * sn, q[0] * sn + q[1] * c];
-  const R = rings.map(r => r.map(p => rot(F.to(p))));
-  let ymin = 1e9, ymax = -1e9; for (const q of R[0]) { ymin = Math.min(ymin, q[1]); ymax = Math.max(ymax, q[1]); }
-  let first, last;
-  if (ax.edge) { const ye = (rot(ax.edge[0])[1] + rot(ax.edge[1])[1]) / 2; if (ye - ymin <= ymax - ye) { first = ye + d; last = ymax - d; } else { first = ye - d; last = ymin + d; } }
-  else { first = ymin + d; last = ymax - d; }
-  const span = last - first, n = Math.abs(span) < 1 || Math.sign(span) !== Math.sign(last - first) ? 1 : Math.ceil(Math.abs(span) / W - 1e-6) + 1;
-  const ys = n === 1 ? [(ymin + ymax) / 2 > Math.min(first, last) && (ymin + ymax) / 2 < Math.max(first, last) ? (first + last) / 2 : (ymin + ymax) / 2] : Array.from({ length: n }, (_, i) => first + span * i / (n - 1));
-  const sp = n > 1 ? Math.abs(span) / (n - 1) : 0, segs = [];
-  ys.forEach((y, li) => {
-    const xs = []; for (const r of R) for (let i = 0; i < r.length - 1; i++) { const a = r[i], b = r[i + 1]; if ((a[1] <= y && b[1] > y) || (b[1] <= y && a[1] > y)) xs.push(a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1])); }
-    xs.sort((p, q) => p - q);
-    for (let i = 0; i + 1 < xs.length; i += 2) { const x0 = xs[i] + d, x1 = xs[i + 1] - d; if (x1 - x0 >= 20) segs.push({ lane: li, y, x0, x1 }); }
+// géométrie commune d'un calcul : contour en mètres, segments de bordure, grille de cellules (dedans / distance au bord)
+function irrGeom(rings, F, R) {
+  const RM = rings.map(r => r.map(F.to)), BD = RM.map(r => dpSimplify(r, 0.5));
+  let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; for (const q of RM[0]) { x0 = Math.min(x0, q[0]); x1 = Math.max(x1, q[0]); y0 = Math.min(y0, q[1]); y1 = Math.max(y1, q[1]); }
+  const area = (x1 - x0 + 2 * R) * (y1 - y0 + 2 * R), cs = Math.max(5, Math.sqrt(area / 20000)), cells = [];
+  const bD = q => { let m = Infinity; for (const r of BD) { const d = polyD(q, r); if (d < m) m = d; } return m; };
+  for (let y = y0 - R + cs / 2; y < y1 + R; y += cs) for (let x = x0 - R + cs / 2; x < x1 + R; x += cs) { const q = [x, y], ins = pipM(q, RM); cells.push({ q, ins, db: ins ? bD(q) : 0 }); }
+  return { RM, BD, bD, cells, cs, box: [x0, y0, x1, y1] };
+}
+// couverture : cellules dans le contour à plus de R de tout passage (non arrosées), hors contour à moins de R (arrosées dehors)
+function irrCover(G, ml, R) {
+  const segs = []; for (const l of ml) for (let i = 0; i < l.length - 1; i++) { const a = l[i], b = l[i + 1]; segs.push([a, b, Math.min(a[0], b[0]) - R, Math.max(a[0], b[0]) + R, Math.min(a[1], b[1]) - R, Math.max(a[1], b[1]) + R]); }
+  const near = q => { for (const s of segs) if (q[0] >= s[2] && q[0] <= s[3] && q[1] >= s[4] && q[1] <= s[5] && segD(q, s[0], s[1]) <= R) return true; return false; };
+  let tot = 0; const dry = [], wet = [];
+  for (const c of G.cells) { if (c.ins) { tot++; if (!near(c.q)) dry.push(c.q); } else if (near(c.q)) wet.push(c.q); }
+  const a = G.cs * G.cs / 1e4;
+  return { dry, wet, dryHa: dry.length * a, wetHa: wet.length * a, dryPct: tot ? dry.length / tot * 100 : 0 };
+}
+// passages courbes : décalages de la référence, boucles retirées, coupés au contour (et à trim m du bord)
+function curveLanes(G, ax, offs, trim, minL) {
+  const P = ax.ref, N = P.map((p, i) => { const a = P[Math.max(0, i - 1)], b = P[Math.min(P.length - 1, i + 1)], L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; return [-(b[1] - a[1]) / L * ax.side, (b[0] - a[0]) / L * ax.side]; });
+  const [bx0, by0, bx1, by1] = G.box, lanes = [];
+  const okIn = q => pipM(q, G.RM) && (trim <= 0 || G.bD(q) >= trim);
+  offs.forEach((s, li) => {
+    const Q = P.map((p, i) => [p[0] + s * N[i][0], p[1] + s * N[i][1]]);
+    const ok = Q.map(q => q[0] >= bx0 - 5 && q[0] <= bx1 + 5 && q[1] >= by0 - 5 && q[1] <= by1 + 5 && okIn(q) && polyD(q, P) >= Math.abs(s) - 1.5);
+    const edge = (a, b) => { let lo = a, hi = b; for (let k = 0; k < 10; k++) { const m = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2]; if (okIn(m)) lo = m; else hi = m; } return lo; };
+    let run = null;
+    const close = () => { if (run && run.length >= 2 && plLen(run) >= minL) lanes.push({ li, pts: dpSimplify(ax.rmin ? smoothR(resample(run, 4), ax.rmin) : run, 0.3) }); run = null; };
+    for (let i = 0; i < Q.length; i++) {
+      if (ok[i]) { if (!run) run = i > 0 && !ok[i - 1] ? [edge(Q[i], Q[i - 1])] : []; run.push(Q[i]); }
+      else if (run) { run.push(edge(Q[i - 1], Q[i])); close(); }
+    }
+    close();
   });
-  // surface trop loin d'un passage (> W/2) sur la grille de la parcelle
-  let tot = 0, far = 0; const g = S.g;
-  for (let j = 0; j < g.ny; j += 1) for (let i = 0; i < g.nx; i += 1) { const k = j * g.nx + i; if (!S.mask[k]) continue; const cc = C.cellCenter(g, i, j), q = rot(F.to(cc)); tot++;
-    let m = Infinity; for (const sg of segs) { const dx = q[0] < sg.x0 ? sg.x0 - q[0] : q[0] > sg.x1 ? q[0] - sg.x1 : 0, dd = Math.hypot(dx, q[1] - sg.y); if (dd < m) m = dd; }
-    if (m > W / 2 + 1) far++; }
-  const len = segs.reduce((s, x) => s + x.x1 - x.x0, 0), short = segs.filter(x => x.x1 - x.x0 < 150).length;
-  const lines = segs.map(sg => [unrot([sg.x0, sg.y]), unrot([sg.x1, sg.y])].map(F.from));
-  return { ax, n: ys.length, nSeg: segs.length, sp, len, short, farPct: tot ? far / tot * 100 : 0, lines, cost: segs.length * 10 + short * 15 + (tot ? far / tot * 100 : 0) * 4 + len / 1000 };
+  return lanes;
+}
+function clipRuns(Q, ok) { // morceaux d'une polyligne à l'intérieur (bords affinés par dichotomie)
+  const edge = (a, b) => { let lo = a, hi = b; for (let k = 0; k < 10; k++) { const m = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2]; if (ok(m)) lo = m; else hi = m; } return lo; };
+  const runs = []; let run = null;
+  for (let i = 0; i < Q.length; i++) { const k = ok(Q[i]);
+    if (k) { if (!run) run = i > 0 ? [edge(Q[i], Q[i - 1])] : []; run.push(Q[i]); }
+    else if (run) { run.push(edge(Q[i - 1], Q[i])); runs.push(run); run = null; } }
+  if (run) runs.push(run);
+  return runs.filter(r => r.length >= 2);
+}
+function trimPl(P, d) { // retire d m à chaque bout (le long du passage)
+  const cut = (P, d) => { let acc = 0; for (let i = 0; i < P.length - 1; i++) { const L = Math.hypot(P[i + 1][0] - P[i][0], P[i + 1][1] - P[i][1]); if (acc + L >= d) { const t = (d - acc) / L; return [[P[i][0] + (P[i + 1][0] - P[i][0]) * t, P[i][1] + (P[i + 1][1] - P[i][1]) * t]].concat(P.slice(i + 1)); } acc += L; } return null; };
+  if (d <= 0) return P; const a = cut(P, d); if (!a) return null; const b = cut(a.slice().reverse(), d); return b ? b.reverse() : null;
+}
+function smoothR(P, Rmin) { // adoucit les pointes : virage ≤ 4 m / Rmin par point (bouts fixes)
+  const lim = 4 / Rmin, turnMax = P => { let m = 0; for (let i = 1; i < P.length - 1; i++) { const t = Math.atan2(P[i + 1][1] - P[i][1], P[i + 1][0] - P[i][0]) - Math.atan2(P[i][1] - P[i - 1][1], P[i][0] - P[i - 1][0]); m = Math.max(m, Math.abs(Math.atan2(Math.sin(t), Math.cos(t)))); } return m; };
+  for (let it = 0; it < 300 && P.length > 2 && turnMax(P) > lim * 1.05; it++) P = P.map((p, i) => i === 0 || i === P.length - 1 ? p : [(P[i - 1][0] + 2 * p[0] + P[i + 1][0]) / 4, (P[i - 1][1] + 2 * p[1] + P[i + 1][1]) / 4]);
+  return P;
+}
+function curveSide(G, ax) { // la parcelle est-elle à gauche (+1) ou à droite (−1) de la référence ?
+  let s = 0; for (const c of G.cells) if (c.ins) s += Math.sign(sDist(c.q, ax.ref)); return s >= 0 ? 1 : -1;
+}
+function curveRange(G, ax, dmin) { let lo = Infinity, hi = -Infinity; for (const c of G.cells) if (c.ins && c.db >= dmin) { const v = sDist(c.q, ax.ref) * ax.side; lo = Math.min(lo, v); hi = Math.max(hi, v); } return [lo, hi]; }
+function irrPlan(G, ax, d, W, F, R) {
+  let ml, n, sp;
+  if (ax.ref) {
+    // enrouleur : tous les passages sont la même courbe douce décalée (même rayon pour tous, pas de resserrement)
+    const c = Math.cos(ax.ang), sn = Math.sin(ax.ang), rot = q => [q[0] * c + q[1] * sn, -q[0] * sn + q[1] * c], unrot = q => [q[0] * c - q[1] * sn, q[0] * sn + q[1] * c];
+    const RF = ax.ref.map(rot); if (RF.some((q, i) => i && q[0] <= RF[i - 1][0])) return null;
+    const f = x => { let lo = 0, hi = RF.length - 1; if (x <= RF[0][0]) return RF[0][1]; if (x >= RF[hi][0]) return RF[hi][1]; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (RF[m][0] <= x) lo = m; else hi = m; } const a = RF[lo], b = RF[hi]; return a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0]); };
+    const v = q => { const r = rot(q); return r[1] - f(r[0]); };
+    let sg = 0; for (const cl of G.cells) if (cl.ins) sg += Math.sign(v(cl.q)); sg = sg >= 0 ? 1 : -1;
+    const first = Math.max(...ax.curve.map(q => v(q) * sg)) + d, last = Math.max(...G.RM[0].map(q => v(q) * sg)) - d;
+    if (!(last > first - 1)) return null;
+    n = last - first < 1 ? 1 : Math.ceil((last - first) / W - 1e-6) + 1; sp = n > 1 ? (last - first) / (n - 1) : 0;
+    const offs = n === 1 ? [(first + last) / 2] : Array.from({ length: n }, (_, i) => first + sp * i);
+    ml = [];
+    for (const o of offs) for (const run of clipRuns(RF.map(q => unrot([q[0], q[1] + sg * o])), q => pipM(q, G.RM))) { const t = trimPl(run, d); if (t && plLen(t) >= 20) ml.push(dpSimplify(t, 0.3)); }
+  } else {
+    const c = Math.cos(ax.ang), sn = Math.sin(ax.ang), rot = q => [q[0] * c + q[1] * sn, -q[0] * sn + q[1] * c], unrot = q => [q[0] * c - q[1] * sn, q[0] * sn + q[1] * c];
+    const RR = G.RM.map(r => r.map(rot));
+    let ymin = 1e9, ymax = -1e9; for (const q of RR[0]) { ymin = Math.min(ymin, q[1]); ymax = Math.max(ymax, q[1]); }
+    let first, last;
+    if (ax.edge) { const ye = (rot(ax.edge[0])[1] + rot(ax.edge[1])[1]) / 2; if (ye - ymin <= ymax - ye) { first = ye + d; last = ymax - d; } else { first = ye - d; last = ymin + d; } }
+    else { first = ymin + d; last = ymax - d; }
+    const span = last - first; n = Math.abs(span) < 1 || Math.sign(span) !== Math.sign(last - first) ? 1 : Math.ceil(Math.abs(span) / W - 1e-6) + 1;
+    const ys = n === 1 ? [(ymin + ymax) / 2 > Math.min(first, last) && (ymin + ymax) / 2 < Math.max(first, last) ? (first + last) / 2 : (ymin + ymax) / 2] : Array.from({ length: n }, (_, i) => first + span * i / (n - 1));
+    sp = n > 1 ? Math.abs(span) / (n - 1) : 0; ml = [];
+    ys.forEach(y => {
+      const xs = []; for (const r of RR) for (let i = 0; i < r.length - 1; i++) { const a = r[i], b = r[i + 1]; if ((a[1] <= y && b[1] > y) || (b[1] <= y && a[1] > y)) xs.push(a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1])); }
+      xs.sort((p, q) => p - q);
+      for (let i = 0; i + 1 < xs.length; i += 2) { const x0 = xs[i] + d, x1 = xs[i + 1] - d; if (x1 - x0 >= 20) ml.push([unrot([x0, y]), unrot([x1, y])]); }
+    });
+  }
+  const lens = ml.map(plLen), len = lens.reduce((s, v) => s + v, 0), short = lens.filter(v => v < 150).length, cov = irrCover(G, ml, R);
+  return Object.assign({ ax, n, nSeg: ml.length, sp, len, short, ml, lines: ml.map(l => l.map(F.from)), cost: ml.length * 10 + short * 15 + cov.dryPct * 4 + len / 1000 + (ax.ref ? 3 : 0) }, cov);
 }
 function irrShow(i) {
   const P = CMP.irr && CMP.irr.plans[i]; if (!P) return;
   CMP.irr.cur = i;
-  const F = CMP.irr.F, feats = [];
-  if (P.ax.edge) feats.push({ type: 'Feature', properties: { k: 'edge' }, geometry: { type: 'LineString', coordinates: P.ax.edge.map(F.from) } });
-  P.lines.forEach(l => { feats.push({ type: 'Feature', properties: { k: 'pass' }, geometry: { type: 'LineString', coordinates: l } }); l.forEach(p => feats.push({ type: 'Feature', properties: { k: 'end' }, geometry: { type: 'Point', coordinates: p } })); });
+  const F = CMP.irr.F, feats = [], h = (CMP.irr.cs || 8) / 2;
+  const sq = (q, k) => ({ type: 'Feature', properties: { k }, geometry: { type: 'Polygon', coordinates: [[[q[0] - h, q[1] - h], [q[0] + h, q[1] - h], [q[0] + h, q[1] + h], [q[0] - h, q[1] + h], [q[0] - h, q[1] - h]].map(F.from)] } });
+  (P.dry || []).forEach(q => feats.push(sq(q, 'dry'))); (P.wet || []).forEach(q => feats.push(sq(q, 'wet')));
+  const ref = P.ax.edge || P.ax.curve; if (ref) feats.push({ type: 'Feature', properties: { k: 'edge' }, geometry: { type: 'LineString', coordinates: ref.map(F.from) } });
+  P.lines.forEach(l => { feats.push({ type: 'Feature', properties: { k: 'pass' }, geometry: { type: 'LineString', coordinates: l } }); [l[0], l[l.length - 1]].forEach(p => feats.push({ type: 'Feature', properties: { k: 'end' }, geometry: { type: 'Point', coordinates: p } })); });
   CMP.irrGeo = { type: 'FeatureCollection', features: feats };
   CMP.maps.forEach(m => m.getSource('irr') && m.getSource('irr').setData(CMP.irrGeo));
   document.querySelectorAll(CMP.irr.kind === 'spr' ? '#sprRes tr[data-i]' : '#irrRes tr[data-i]').forEach(tr => tr.classList.toggle('on', +tr.dataset.i === i));
 }
 function irrRings() { return CMP.zone.length >= 3 && !CMP.drawing ? [C.closeRing(CMP.zone.slice())] : S.field.rings; }
+const irrRmin = () => Math.max(0, +$('irrC').value || 0), sprRmin = () => Math.max(0, +$('sprC').value || 0);
 function irrFillAxes() {
-  const { axes } = irrAxes(irrRings()), prev = $('irrAxis').value;
+  const { axes } = irrAxes(irrRings(), 'irr', irrRmin()), prev = $('irrAxis').value;
   $('irrAxis').innerHTML = '<option value="">Automatique : toutes les propositions</option>' + axes.map((a, i) => `<option value="${i}">${esc(a.label)}</option>`).join('');
   if ([...$('irrAxis').options].some(o => o.value === prev)) $('irrAxis').value = prev;
 }
 function irrRun() {
-  const d = Math.max(0, +$('irrD').value || 0), W = Math.max(5, +$('irrW').value || 72), rings = irrRings(), { F, axes } = irrAxes(rings);
-  const pick = $('irrAxis').value, list = pick === '' ? axes : [axes[+pick]].filter(Boolean);
-  const plans = list.map(ax => irrPlan(rings, ax, d, W, F)).sort((a, b) => a.cost - b.cost);
-  CMP.irr = { F, plans, cur: 0, kind: 'irr' };
-  const L = 'ABCDEFG';
-  $('irrRes').innerHTML = plans.length ? `<div class="scroll"><table><tr><th></th><th>Alignement</th><th>Passages</th><th>Écartement</th><th>Longueur totale</th><th>Passages courts (&lt; 150 m)</th><th>Surface hors portée</th></tr>${plans.map((p, i) => `<tr data-i="${i}" style="cursor:pointer"><td><b>${L[i]}</b>${i === 0 ? ' <span class="pill">conseillée</span>' : ''}</td><td>${esc(p.ax.label)}</td><td>${p.nSeg}${p.nSeg !== p.n ? ` <small>(${p.n} lignes)</small>` : ''}</td><td>${p.n > 1 ? fmt(p.sp, 1) + ' m' : '–'}</td><td>${fmt(p.len / 1000, 2)} km</td><td>${p.short}</td><td>${fmt(p.farPct, 1)} %</td></tr>`).join('')}</table></div>
-    <p class="hint">${plans.length > 1 ? `<b>Proposition A conseillée</b> : ${plans[0].nSeg} passages de ${fmt(plans[0].len / plans[0].nSeg, 0)} m en moyenne, ${plans[0].short ? plans[0].short + ' court(s)' : 'aucun court'}, ${fmt(plans[0].farPct, 1)} % de la surface à plus de ${fmt(W / 2, 0)} m d'un passage. ` : ''}Touchez une ligne pour l'afficher. Le classement privilégie le moins de passages (moins de déplacements de l'enrouleur), puis le moins de passages courts et de surface hors portée.</p>` : '<p class="hint">Aucune bordure exploitable.</p>';
+  const d = Math.max(0, +$('irrD').value || 0), W = Math.max(5, +$('irrW').value || 72), R = Math.max(5, +$('irrR').value || 45), rings = irrRings(), { F, axes } = irrAxes(rings, 'irr', irrRmin());
+  const pick = $('irrAxis').value, list = pick === '' ? axes : [axes[+pick]].filter(Boolean), G = irrGeom(rings, F, R);
+  const plans = list.map(ax => irrPlan(G, ax, d, W, F, R)).filter(Boolean).sort((a, b) => a.cost - b.cost);
+  CMP.irr = { F, plans, cur: 0, kind: 'irr', cs: G.cs };
+  const L = 'ABCDEFGH', b = plans[0];
+  $('irrRes').innerHTML = plans.length ? `<div class="scroll"><table><tr><th></th><th>Alignement</th><th>Passages</th><th>Écartement</th><th>Longueur totale</th><th>Passages courts (&lt; 150 m)</th><th>Non arrosé</th><th>Arrosé hors contour</th></tr>${plans.map((p, i) => `<tr data-i="${i}" style="cursor:pointer"><td><b>${L[i]}</b>${i === 0 ? ' <span class="pill">conseillée</span>' : ''}</td><td>${esc(p.ax.label)}</td><td>${p.nSeg}${p.nSeg !== p.n ? ` <small>(${p.n} lignes)</small>` : ''}</td><td>${p.n > 1 ? fmt(p.sp, 1) + ' m' : '–'}</td><td>${fmt(p.len / 1000, 2)} km</td><td>${p.short}</td><td>${fmt(p.dryHa, 2)} ha <small>(${fmt(p.dryPct, 1)} %)</small></td><td>${fmt(p.wetHa, 2)} ha</td></tr>`).join('')}</table></div>
+    <p class="hint">${plans.length > 1 ? `<b>Proposition A conseillée</b> : ${b.nSeg} passages de ${fmt(b.len / Math.max(1, b.nSeg), 0)} m en moyenne, ${b.short ? b.short + ' court(s)' : 'aucun court'}, ${fmt(b.dryHa, 2)} ha hors de portée du canon. ` : ''}<b style="color:#dc2626">En rouge</b> : surface non arrosée avec une portée de ${fmt(R, 0)} m (pointes, bouts) ; <b style="color:#d97706">en orange clair</b> : eau envoyée hors du contour (chemins, voisins). Touchez une ligne pour l'afficher. Le classement privilégie le moins de passages, puis le moins de passages courts et de surface non arrosée ; à égalité, la ligne droite passe avant la courbe.</p>` : '<p class="hint">Aucune bordure exploitable.</p>';
   $('irrRes').querySelectorAll('tr[data-i]').forEach(tr => tr.onclick = () => irrShow(+tr.dataset.i));
   irrShow(0);
 }
 $('cmpIrrBtn').onclick = () => { $('cmpIrrBox').hidden = !$('cmpIrrBox').hidden; if (!$('cmpIrrBox').hidden) { $('cmpSprBox').hidden = true; irrFillAxes(); irrRun(); CMP.maps.forEach(m => m.resize()); } };
 $('irrGo').onclick = () => { irrFillAxes(); irrRun(); };
 $('irrAxis').onchange = irrRun;
+['irrD', 'irrW', 'irrR'].forEach(id => $(id).onchange = irrRun);
+$('irrC').onchange = () => { irrFillAxes(); irrRun(); };
 $('irrOff').onclick = () => { CMP.irr = null; CMP.irrGeo = null; CMP.maps.forEach(m => m.getSource('irr') && m.getSource('irr').setData(EMPTY)); $('irrRes').innerHTML = ''; $('cmpIrrBox').hidden = true; };
 $('irrKml').onclick = () => {
   const P = CMP.irr && CMP.irr.plans[CMP.irr.cur]; if (!P) return flash('Tracez d\'abord les passages.');
   const pm = P.lines.map((l, i) => `<Placemark><name>Passage ${i + 1}</name><LineString><coordinates>${l.map(p => p[0].toFixed(7) + ',' + p[1].toFixed(7) + ',0').join(' ')}</coordinates></LineString></Placemark>`).join('');
-  const kml = `<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>Passages irrigation ${esc(S.field.name)}</name>${pm}</Document></kml>`;
+  const kml = `<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>Passages ${CMP.irr.kind === 'spr' ? 'pulvérisateur' : 'irrigation'} ${esc(S.field.name)}</name>${pm}</Document></kml>`;
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([kml], { type: 'application/vnd.google-earth.kml+xml' })); a.download = `passages-${CMP.irr.kind === 'spr' ? 'pulverisateur' : 'irrigation'}-${S.field.name.replace(/[^\w-]+/g, '_')}.kml`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 };
 
 // ---------- Jalonnage du pulvérisateur (Comparer) ----------
-// Par alignement : passages tous les W m (premier à W/2 de la bordure de référence), arrêtés sur la tournière ;
-// temps de travail (passages + tournière) + demi-tours (×1,5 si le bout est en biais de plus de 30°), recouvrement
-// de la dernière passe. Proposition conseillée = la plus rapide.
-function sprPlan(rings, ax, o, F) {
-  const W = o.W, Hd = o.nH * W, c = Math.cos(ax.ang), sn = Math.sin(ax.ang), rot = q => [q[0] * c + q[1] * sn, -q[0] * sn + q[1] * c], unrot = q => [q[0] * c - q[1] * sn, q[0] * sn + q[1] * c];
-  const R = rings.map(r => r.map(p => rot(F.to(p))));
-  let ymin = 1e9, ymax = -1e9; for (const q of R[0]) { ymin = Math.min(ymin, q[1]); ymax = Math.max(ymax, q[1]); }
-  let y0 = ymin, dir = 1;
-  if (ax.edge) { const ye = (rot(ax.edge[0])[1] + rot(ax.edge[1])[1]) / 2; if (ye - ymin <= ymax - ye) { y0 = ye; dir = 1; } else { y0 = ye; dir = -1; } }
-  const far = dir > 0 ? ymax : ymin, span = Math.abs(far - y0), n = Math.max(1, Math.ceil(span / W - 0.02));
-  const ys = Array.from({ length: n }, (_, i) => y0 + dir * (W / 2 + i * W)), segs = [];
-  let oblique = 0;
-  for (const y of ys) {
-    const xs = []; for (const r of R) for (let i = 0; i < r.length - 1; i++) { const a = r[i], b = r[i + 1]; if ((a[1] <= y && b[1] > y) || (b[1] <= y && a[1] > y)) { const x = a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1]); const tilt = Math.abs(Math.atan2(b[0] - a[0], b[1] - a[1])); xs.push([x, Math.min(tilt, Math.PI - tilt)]); } }
-    xs.sort((p, q) => p[0] - q[0]);
-    for (let i = 0; i + 1 < xs.length; i += 2) { const x0 = xs[i][0] + Hd, x1 = xs[i + 1][0] - Hd; if (x1 - x0 < 10) continue; segs.push({ y, x0, x1, ob: (xs[i][1] > Math.PI / 6 ? 1 : 0) + (xs[i + 1][1] > Math.PI / 6 ? 1 : 0) }); }
+// Par alignement (droit ou courbe) : passages tous les W m (premier à W/2 de la bordure de référence), arrêtés sur la
+// tournière ; temps de travail (passages + tournière) + demi-tours (×1,5 si le bout est en biais de plus de 30°),
+// recouvrement de la dernière passe. Proposition conseillée = la plus rapide.
+function sprPlan(G, ax, o, F) {
+  const W = o.W, Hd = o.nH * W; let segs = [], n, span;
+  const tilt = (p, q) => { // biais du bout : angle entre le passage et la perpendiculaire au bord le plus proche
+    let best = null, m = Infinity; for (const r of G.BD) for (let i = 0; i < r.length - 1; i++) { const d = segD(q, r[i], r[i + 1]); if (d < m) { m = d; best = [r[i], r[i + 1]]; } }
+    if (!best) return 0; const a1 = Math.atan2(q[1] - p[1], q[0] - p[0]), a2 = Math.atan2(best[1][1] - best[0][1], best[1][0] - best[0][0]);
+    let t = Math.abs(Math.atan2(Math.sin(a1 - a2), Math.cos(a1 - a2))); t = Math.min(t, Math.PI - t); return Math.PI / 2 - t;
+  };
+  if (ax.ref) {
+    ax.side = ax.side || curveSide(G, ax);
+    const [lo, hi] = curveRange(G, ax, 0); if (!(hi > lo)) return null;
+    const base = Math.max(lo, Math.min(0, hi)); span = hi - base; n = Math.max(1, Math.ceil(span / W - 0.02));
+    segs = curveLanes(G, ax, Array.from({ length: n }, (_, i) => base + W / 2 + i * W), Hd, 10).map(l => { const P = l.pts, k = P.length; return { pts: P, ob: (tilt(P[1], P[0]) > Math.PI / 6 ? 1 : 0) + (tilt(P[k - 2], P[k - 1]) > Math.PI / 6 ? 1 : 0) }; });
+  } else {
+    const c = Math.cos(ax.ang), sn = Math.sin(ax.ang), rot = q => [q[0] * c + q[1] * sn, -q[0] * sn + q[1] * c], unrot = q => [q[0] * c - q[1] * sn, q[0] * sn + q[1] * c];
+    const RR = G.RM.map(r => r.map(rot));
+    let ymin = 1e9, ymax = -1e9; for (const q of RR[0]) { ymin = Math.min(ymin, q[1]); ymax = Math.max(ymax, q[1]); }
+    let y0 = ymin, dir = 1;
+    if (ax.edge) { const ye = (rot(ax.edge[0])[1] + rot(ax.edge[1])[1]) / 2; y0 = ye; dir = ye - ymin <= ymax - ye ? 1 : -1; }
+    const far = dir > 0 ? ymax : ymin; span = Math.abs(far - y0); n = Math.max(1, Math.ceil(span / W - 0.02));
+    for (let i = 0; i < n; i++) {
+      const y = y0 + dir * (W / 2 + i * W), xs = [];
+      for (const r of RR) for (let k = 0; k < r.length - 1; k++) { const a = r[k], b = r[k + 1]; if ((a[1] <= y && b[1] > y) || (b[1] <= y && a[1] > y)) { const x = a[0] + (y - a[1]) * (b[0] - a[0]) / (b[1] - a[1]), t = Math.abs(Math.atan2(b[0] - a[0], b[1] - a[1])); xs.push([x, Math.min(t, Math.PI - t)]); } }
+      xs.sort((p, q) => p[0] - q[0]);
+      for (let k = 0; k + 1 < xs.length; k += 2) { const x0 = xs[k][0] + Hd, x1 = xs[k + 1][0] - Hd; if (x1 - x0 < 10) continue; segs.push({ pts: [unrot([x0, y]), unrot([x1, y])], ob: (xs[k][1] > Math.PI / 6 ? 1 : 0) + (xs[k + 1][1] > Math.PI / 6 ? 1 : 0) }); }
+    }
   }
-  const len = segs.reduce((s, x) => s + x.x1 - x.x0, 0), turns = Math.max(0, segs.length - 1), obl = segs.reduce((s, x) => s + x.ob, 0), fOb = segs.length ? obl / (2 * segs.length) : 0;
-  let per = 0; for (let i = 0; i < R[0].length - 1; i++) per += Math.hypot(R[0][i + 1][0] - R[0][i][0], R[0][i + 1][1] - R[0][i][1]);
+  const lens = segs.map(s => plLen(s.pts)), len = lens.reduce((s, v) => s + v, 0), turns = Math.max(0, segs.length - 1), obl = segs.reduce((s, x) => s + x.ob, 0), fOb = segs.length ? obl / (2 * segs.length) : 0;
+  const per = plLen(G.RM[0]);
   const headLen = o.nH > 0 ? Array.from({ length: o.nH }, (_, k) => Math.max(0, per - 8 * W * (k + 0.5))).reduce((s, v) => s + v, 0) : 0;
   const v = o.V / 3.6, tWork = (len + headLen) / v, tTurn = turns * o.T * (1 + 0.5 * fOb);
-  const over = (n * W - span) / span * 100, short = segs.filter(x => x.x1 - x.x0 < 100).length;
-  const lines = segs.map(sg => [unrot([sg.x0, sg.y]), unrot([sg.x1, sg.y])].map(F.from));
-  return { ax, nSeg: segs.length, turns, obl, short, over, len, headLen, t: tWork + tTurn, tTurn, lines, cost: tWork + tTurn + short * o.T };
+  const over = span > 0 ? (n * W - span) / span * 100 : 0, short = lens.filter(x => x < 100).length;
+  return { ax, nSeg: segs.length, turns, obl, short, over, len, headLen, t: tWork + tTurn, tTurn, lines: segs.map(s => s.pts.map(F.from)), cost: tWork + tTurn + short * o.T + (ax.ref ? 1 : 0) };
 }
 const hm = sec => { const m = Math.round(sec / 60); return m >= 60 ? `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')}` : `${m} min`; };
 function sprRun() {
   const o = { W: Math.max(3, +$('sprW').value || 24), nH: Math.max(0, Math.round(+$('sprH').value || 0)), V: Math.max(1, +$('sprV').value || 10), T: Math.max(0, +$('sprT').value || 30) };
-  const rings = irrRings(), { F, axes } = irrAxes(rings), pick = $('sprAxis').value, list = pick === '' ? axes : [axes[+pick]].filter(Boolean);
-  const plans = list.map(ax => sprPlan(rings, ax, o, F)).sort((a, b) => a.cost - b.cost);
+  const rings = irrRings(), { F, axes } = irrAxes(rings, 'spr', sprRmin()), pick = $('sprAxis').value, list = pick === '' ? axes : [axes[+pick]].filter(Boolean), G = irrGeom(rings, F, 0);
+  const plans = list.map(ax => sprPlan(G, ax, o, F)).filter(Boolean).sort((a, b) => a.cost - b.cost);
   CMP.irr = { F, plans, cur: 0, kind: 'spr' };
-  const L = 'ABCDEFG', b = plans[0];
+  const L = 'ABCDEFGH', b = plans[0];
   $('sprRes').innerHTML = plans.length ? `<div class="scroll"><table><tr><th></th><th>Alignement</th><th>Passages</th><th>Demi-tours</th><th>Bouts en biais</th><th>Passages courts (&lt; 100 m)</th><th>Recouvrement dernière passe</th><th>Temps</th></tr>${plans.map((p, i) => `<tr data-i="${i}" style="cursor:pointer"><td><b>${L[i]}</b>${i === 0 ? ' <span class="pill">conseillée</span>' : ''}</td><td>${esc(p.ax.label)}</td><td>${p.nSeg}</td><td>${p.turns}</td><td>${p.obl}</td><td>${p.short}</td><td>${fmt(p.over, 0)} %</td><td><b>${hm(p.t)}</b> <small>(dont ${hm(p.tTurn)} de demi-tours)</small></td></tr>`).join('')}</table></div>
     <p class="hint">${plans.length > 1 ? `<b>Proposition A conseillée</b> : ${hm(b.t)} pour ${b.nSeg} passages et ${b.turns} demi-tours${b.obl ? `, dont ${b.obl} bout(s) en biais` : ', tous les bouts d\'équerre'}${plans[1] ? `, soit ${hm(Math.max(0, plans[1].t - b.t))} de moins que la proposition B` : ''}. ` : ''}Temps hors remplissages et trajets. Touchez une ligne pour l'afficher.</p>` : '<p class="hint">Aucune bordure exploitable.</p>';
   $('sprRes').querySelectorAll('tr[data-i]').forEach(tr => tr.onclick = () => irrShow(+tr.dataset.i));
   irrShow(0);
 }
-function sprFillAxes() { const { axes } = irrAxes(irrRings()), prev = $('sprAxis').value; $('sprAxis').innerHTML = '<option value="">Automatique : toutes les propositions</option>' + axes.map((a, i) => `<option value="${i}">${esc(a.label)}</option>`).join(''); if ([...$('sprAxis').options].some(x => x.value === prev)) $('sprAxis').value = prev; }
+function sprFillAxes() { const { axes } = irrAxes(irrRings(), 'spr', sprRmin()), prev = $('sprAxis').value; $('sprAxis').innerHTML = '<option value="">Automatique : toutes les propositions</option>' + axes.map((a, i) => `<option value="${i}">${esc(a.label)}</option>`).join(''); if ([...$('sprAxis').options].some(x => x.value === prev)) $('sprAxis').value = prev; }
 $('cmpSprBtn').onclick = () => { $('cmpSprBox').hidden = !$('cmpSprBox').hidden; if (!$('cmpSprBox').hidden) { $('cmpIrrBox').hidden = true; sprFillAxes(); sprRun(); CMP.maps.forEach(m => m.resize()); } };
 $('sprGo').onclick = () => { sprFillAxes(); sprRun(); };
 $('sprAxis').onchange = sprRun;
 ['sprW', 'sprH', 'sprV', 'sprT'].forEach(id => $(id).onchange = sprRun);
+$('sprC').onchange = () => { sprFillAxes(); sprRun(); };
 $('sprOff').onclick = () => { CMP.irr = null; CMP.irrGeo = null; CMP.maps.forEach(m => m.getSource('irr') && m.getSource('irr').setData(EMPTY)); $('sprRes').innerHTML = ''; $('cmpSprBox').hidden = true; };
 $('sprKml').onclick = () => $('irrKml').onclick();
 // ---------- Carte Farmstar importée, zones et bandes d'essai enregistrées ----------
