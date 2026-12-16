@@ -413,7 +413,7 @@ th{font-weight:600;color:var(--mute)}
           </div>
           <div class="scroll" id="sampleList"></div>
         </div>
-        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-16-15</p>
+        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-16-16</p>
       </div>
     </section>
 
@@ -421,6 +421,8 @@ th{font-weight:600;color:var(--mute)}
       <h2>Cartes de la parcelle</h2>
       <p class="hint">Toutes les cartes de la parcelle (hors images satellite) : récoltes et leurs couches, biomasses, applications, Farmstar, potentiel, zones et modulation. Touchez une carte pour l'afficher.</p>
       <div id="mapList"></div>
+      <div class="row" style="margin-top:10px"><span class="btn ghost file">Importer des analyses de sol (.zip)<input type="file" id="inSoil" accept=".zip,.geojson,.json"></span></div>
+      <p class="hint">Zonage avec teneurs (eRM Fertilio de Terrena ou autre) en shapefile zippé ou GeoJSON : pH, P2O5, K2O, MgO, CaO, oligo-éléments et type de sol, reportés sur chaque parcelle recouverte.</p>
       <h2>Importer une carte de rendement</h2>
       <p class="hint">Dossier .cn1 de la console Case IH / New Holland zippé, ou fichier .jddm (export ADAPT) : toutes les parcelles et saisons d'un coup ; shapefile zippé, CSV YieldFlo ou GeoJSON. Les données sont nettoyées (zéros, arrêts, demi-tours, valeurs aberrantes, écarts aux voisins) puis cartographiées à partir des points, à la résolution choisie en haut à droite de la carte (1 à 10 m) ; les calculs (zones, comparaisons) restent sur la grille de 10 m. Pour chaque récolte, choisissez la donnée affichée : rendement, humidité, vitesse, relief, largeur de coupe…</p>
       <span class="btn file">Choisir le fichier<input type="file" id="inYield" accept=".jddm,.zip,.csv,.txt,.geojson,.json"></span>
@@ -580,7 +582,7 @@ th{font-weight:600;color:var(--mute)}
 <script src="lib/proj4.js"></script>
 <script src="lib/shp.min.js"></script>
 <script src="lib/jszip.min.js"></script>
-<script src="core.js?v=2026-12-16-15"></script>
-<script src="app.js?v=2026-12-16-15"></script>
+<script src="core.js?v=2026-12-16-16"></script>
+<script src="app.js?v=2026-12-16-16"></script>
 </body>
 </html>

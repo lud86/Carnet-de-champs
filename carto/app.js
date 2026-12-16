@@ -310,6 +310,57 @@ async function deleteField(id) {
   await loadFields(); refreshAll();
 }
 
+// ---------- Analyses de sol (zonage eRM Fertilio de Terrena, ou tout shapefile de teneurs) ----------
+// polygones avec pH, P2O5, K2O, MgO, CaO, oligo-éléments : reportés sur la grille de chaque parcelle qu'ils recouvrent
+// (par la géométrie, pas par le nom), une couche par élément + le type de sol (meta 'soil|parcelle', synchronisé).
+const SOIL_VARS = [
+  { k: 'ph', re: /^(phe|ph_?eau|ph)$/i, label: 'pH eau', d: 1 },
+  { k: 'p', re: /^p2o5/i, label: 'P2O5 (g/kg)', d: 3 },
+  { k: 'k', re: /^k2o/i, label: 'K2O (g/kg)', d: 3 },
+  { k: 'mg', re: /^mgo/i, label: 'MgO (g/kg)', d: 3 },
+  { k: 'ca', re: /^cao/i, label: 'CaO (g/kg)', d: 2 },
+  { k: 'mo', re: /^(MO|M_O|MO_PCT|MAT_?ORG|Mat_?org|C_?ORG)$/, label: 'Matière organique', d: 1 },
+  { k: 'cec', re: /^cec/i, label: 'CEC', d: 1 },
+  { k: 'b', re: /^b$/i, label: 'Bore (mg/kg)', d: 2 },
+  { k: 'cu', re: /^cu$/i, label: 'Cuivre (mg/kg)', d: 2 },
+  { k: 'mn', re: /^mn$/i, label: 'Manganèse (mg/kg)', d: 0 },
+  { k: 'zn', re: /^zn$/i, label: 'Zinc (mg/kg)', d: 2 }];
+const SOIL_COLORS = [[166, 97, 26], [223, 194, 125], [128, 205, 193], [1, 133, 113], [118, 42, 131], [194, 165, 207], [90, 174, 97], [240, 120, 80]];
+function soilLooks(gj) { const fc = Array.isArray(gj) ? gj[0] : gj, p = fc && fc.features && fc.features[0] && fc.features[0].properties || {}; const ks = Object.keys(p); return ks.some(k => /^(phe?|p2o5\w*|k2o|mgo|cao)$/i.test(k)); }
+async function importSoil(gj, fname) {
+  const feats = (Array.isArray(gj) ? gj.flatMap(x => x.features) : gj.features || []).filter(f => f.geometry);
+  const keys = Object.keys(feats[0].properties || {}), col = {}; for (const v of SOIL_VARS) { const k = keys.find(x => v.re.test(x)); if (k) col[v.k] = k; }
+  const profK = keys.find(k => /profil|type_?sol|sol$/i.test(k));
+  const num = x => { const v = typeof x === 'string' ? parseFloat(x.replace(',', '.')) : x; return Number.isFinite(v) ? v : NaN; };
+  // seuls les polygones qui portent des valeurs (le zonage contient aussi des contours vides)
+  const withV = feats.filter(f => Object.keys(col).some(c => Number.isFinite(num(f.properties[col[c]]))));
+  if (!withV.length) return flash('Aucune teneur lue dans ce fichier.');
+  const nm = fname.replace(/\.zip$/i, '').replace(/^[0-9a-f]{8}-/, ''), date = new Date().toISOString();
+  let nf = 0, nv = 0;
+  for (const fd of S.fields) {
+    const g = fd.g, mask = C.gridMask(g, fd.rings), n = g.nx * g.ny, lab = new Int16Array(n);
+    withV.forEach((ft, i) => { const G = ft.geometry, polys = G.type === 'Polygon' ? [G.coordinates] : G.type === 'MultiPolygon' ? G.coordinates : []; for (const rings of polys) C.burnPolygon(lab, g, mask, rings, i + 1); });
+    let cnt = 0, tot = 0; for (let k = 0; k < n; k++) if (mask[k]) { tot++; if (lab[k]) cnt++; }
+    if (!cnt || cnt / tot < 0.1) continue;
+    const vars = {}; for (const c of Object.keys(col)) { const vals = withV.map(f => num(f.properties[col[c]])); if (!vals.some(Number.isFinite)) continue; vars[c] = Float32Array.from(lab, x => x ? vals[x - 1] : NaN); }
+    let prof = null, profNames = [];
+    if (profK) { const names = withV.map(f => String(f.properties[profK] || '').trim()); profNames = [...new Set(names.filter(Boolean))].sort(); prof = Float32Array.from(lab, x => x && names[x - 1] ? profNames.indexOf(names[x - 1]) + 1 : 0); }
+    nv = Math.max(nv, Object.keys(vars).length);
+    await DB.put('meta', { k: `soil|${fd.id}|${slug(nm)}`, fieldId: fd.id, name: nm, date, cover: cnt / tot, vars, prof, profNames, n: withV.length });
+    nf++;
+  }
+  await loadTrials();
+  if (S.field) { renderMapList(); }
+  flash(nf ? `Analyses de sol importées sur ${nf} parcelle(s) (${nv} teneurs${profK ? ' et type de sol' : ''}). Onglet Cartes, groupe « Analyses de sol ».` : 'Le zonage ne recouvre aucune parcelle de Carto Plaine (au moins 10 % de la surface).', 9000);
+}
+$('inSoil').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  try {
+    const gj = /\.(geo)?json$/i.test(f.name) ? JSON.parse(await f.text()) : await shp(await f.arrayBuffer());
+    if (!soilLooks(gj)) return flash('Pas de colonne de teneur reconnue (pH, P2O5, K2O, MgO, CaO…).', 8000);
+    await importSoil(gj, f.name);
+  } catch (err) { flash('Analyses de sol : ' + err.message, 8000); }
+};
 // ---------- Lignes de guidage AgOpenGPS ----------
 // importées avec le dossier Fields (TrackLines.txt, ABLines.txt, CurveLines.txt) ; lignes AB prolongées sur toute la parcelle.
 // Bouton « Lignes AOG » de la carte : affichées sur la carte principale (parcelle choisie seulement) et dans Comparer / Tracés.
@@ -449,7 +500,8 @@ $('inFile').onchange = async e => {
     const zip = await JSZip.loadAsync(await f.arrayBuffer());
     const names = Object.keys(zip.files);
     if (names.some(n => /\.shp$/i.test(n)) && !names.some(n => /boundary\.txt$/i.test(n))) {
-      await importPolygonsGeoJSON(await shp(await f.arrayBuffer()), f.name, 'Shapefile'); return;
+      const gj = await shp(await f.arrayBuffer()); if (soilLooks(gj)) { await importSoil(gj, f.name); return; }
+      await importPolygonsGeoJSON(gj, f.name, 'Shapefile'); return;
     }
     const entries = names.filter(n => !zip.files[n].dir && /\.(txt|kml)$/i.test(n)).map(n => ({ path: n, size: zip.files[n]._data ? zip.files[n]._data.uncompressedSize : 0, text: () => zip.files[n].async('string') }));
     await importEntries(entries);
@@ -2151,6 +2203,7 @@ $('yieldVar').onchange = () => { S.yvar = $('yieldVar').value; const y = S.yield
 function showLayerMain(l) {
   if (l.id.startsWith('y:')) { const [yid, key] = l.id.slice(2).split('|'); const y = S.yields.find(x => x.id === yid || l.id.startsWith('y:' + x.id)); if (y) { S.yvar = key || 'yield'; showYield(y); S.shown.lid = l.id; renderMapList(); return; } }
   if (l.kind === 'zones') { showZones(); S.shown = { kind: 'layer', lid: l.id }; renderMapList(); return; }
+  if (l.defs) { const m = new Map(l.defs.map(d => [d.id, d.color])), fn = v => Number.isFinite(v) ? m.get(v) || [190, 190, 190] : null; S.shown = { kind: 'layer', lid: l.id }; showGrid(l.grid, fn, { title: l.label, classes: l.defs.map(d => ({ color: d.color, label: d.name })) }); renderMapList(); return; }
   const { fn, lo, hi } = cmpColor(l);
   S.shown = { kind: 'layer', lid: l.id };
   showGrid(l.grid, fn, { title: l.label, fn, min: lo, max: hi, d: l.d });
@@ -2202,6 +2255,7 @@ function layerGroup(l) {
   if (b) return [`Biomasse ${cp(b.camp)} · ${STAGE[b.stage]}`, l.label.replace(` ${STAGE[b.stage]}`, '').replace(` ${b.camp}`, '').replace(/ (fin montaison|couvert)/, '')];
   if (id.startsWith('fs:')) return ['Cartes Farmstar', l.label];
   if (id.startsWith('el:')) return ['Relief (AgOpenGPS)', l.label];
+  if (id.startsWith('so:')) return [`Analyses de sol${l.soil && l.soil.name ? ' · ' + l.soil.name : ''}`, l.label];
   if (id.startsWith('ap:')) return [`Application ${frDate(l.app.date)}${l.app.prescription ? ' · carte ' + l.app.prescription : ''}`, l.short];
   if (id === 'pot' || id === 'potsd') return ['Potentiel sur plusieurs années', l.label];
   return ['Zones et modulation', l.label];
@@ -2235,6 +2289,10 @@ function layersOfField() {
   // applications réelles (RateController, lues par le Carnet sur la tablette)
   const fa = S.field && S.field.carnetId && CARNET.data ? (CARNET.data.applications || []).filter(a => a.fieldId === S.field.carnetId && a.grid && a.grid.v) : [];
   for (const a of fa.sort((p, q) => String(q.date).localeCompare(String(p.date)))) L.push(lazyL({ id: 'ap:' + a.id, label: `Dose appliquée ${a.product || ''} ${frDate(a.date)} (${a.unit || 'L/ha'})`, short: `Dose appliquée ${a.product || ''} (${a.unit || 'L/ha'})`, app: a, kind: 'bio', d: 1 }, () => carnetGrid(a, S.g, S.mask)));
+  for (const m of (S.soils || []).filter(x => S.field && x.fieldId === S.field.id && x.vars)) {
+    for (const v of SOIL_VARS) { const gr = m.vars[v.k]; if (gr && gr.length === S.g.nx * S.g.ny) L.push({ id: `so:${m.k}|${v.k}`, label: v.label, grid: Float32Array.from(gr, (x, k) => S.mask[k] ? x : NaN), kind: 'soil', d: v.d, inv: v.inv, soil: m }); }
+    if (m.prof && m.prof.length === S.g.nx * S.g.ny && m.profNames && m.profNames.length) L.push({ id: `so:${m.k}|prof`, label: 'Type de sol', grid: Float32Array.from(m.prof, (x, k) => S.mask[k] && x > 0 ? x : NaN), kind: 'soilcat', d: 0, soil: m, defs: m.profNames.map((n, i) => ({ id: i + 1, name: n, color: SOIL_COLORS[i % SOIL_COLORS.length] })) });
+  }
   for (const m of (S.elevs || []).filter(x => S.field && x.fieldId === S.field.id && x.grid && x.grid.length === S.g.nx * S.g.ny)) {
     const zg = Float32Array.from(m.grid, (v, k) => S.mask[k] ? v : NaN), d = C.describe(zg);
     L.push({ id: 'el:z', label: 'Altitude AgOpenGPS (m)', grid: zg, kind: 'relief', d: 1 });
@@ -2758,7 +2816,7 @@ function cmpColor(l) {
   return ov && ov.max > ov.min ? { fn: rescale(c.fn, c.lo, c.hi, ov), lo: ov.min, hi: ov.max } : c;
 }
 function cmpColor0(l) {
-  if (l.kind === 'zones') { const m = new Map(l.defs.map(d => [d.id, d.color])); return { fn: v => m.get(v) || [190, 190, 190], lo: 0, hi: 0 }; }
+  if (l.defs) { const m = new Map(l.defs.map(d => [d.id, d.color])); return { fn: v => m.get(v) || [190, 190, 190], lo: 0, hi: 0 }; }
   if (l.app) {
     // dose appliquée : valeurs très resserrées autour de la consigne → couleurs par rang (égalisation), sans les passages à vide
     const v = []; for (let k = 0; k < l.grid.length; k++) if (Number.isFinite(l.grid[k]) && S.mask[k]) v.push(l.grid[k]);
@@ -2783,9 +2841,9 @@ function cmpRender(side) {
   ctx.putImageData(im, 0, 0);
   const coords = [[g.west, g.north], [g.east, g.north], [g.east, g.south], [g.west, g.south]];
   if (m.getSource('g')) m.getSource('g').updateImage({ url: cv.toDataURL(), coordinates: coords });
-  else { m.addSource('g', { type: 'image', url: cv.toDataURL(), coordinates: coords }); m.addLayer({ id: 'g', type: 'raster', source: 'g', paint: { 'raster-opacity': 0.92, 'raster-resampling': l.kind === 'zones' || l.kind === 'rx' ? 'nearest' : 'linear', 'raster-fade-duration': 0 } }, 'outline'); }
-  m.setPaintProperty('g', 'raster-resampling', l.kind === 'zones' || l.kind === 'rx' ? 'nearest' : 'linear');
-  $(side ? 'cmpLegB' : 'cmpLegA').innerHTML = l.kind === 'zones' ? l.defs.map(d => `<span style="display:inline-flex;align-items:center;gap:4px;margin-right:10px"><i style="width:10px;height:10px;border-radius:2px;background:rgb(${d.color})"></i>${esc(d.name)}</span>`).join('')
+  else { m.addSource('g', { type: 'image', url: cv.toDataURL(), coordinates: coords }); m.addLayer({ id: 'g', type: 'raster', source: 'g', paint: { 'raster-opacity': 0.92, 'raster-resampling': l.defs || l.kind === 'rx' ? 'nearest' : 'linear', 'raster-fade-duration': 0 } }, 'outline'); }
+  m.setPaintProperty('g', 'raster-resampling', l.defs || l.kind === 'rx' ? 'nearest' : 'linear');
+  $(side ? 'cmpLegB' : 'cmpLegA').innerHTML = l.defs ? l.defs.map(d => `<span style="display:inline-flex;align-items:center;gap:4px;margin-right:10px"><i style="width:10px;height:10px;border-radius:2px;background:rgb(${d.color})"></i>${esc(d.name)}</span>`).join('')
     : `<div class="ramp" style="background:linear-gradient(90deg,${[0, .25, .5, .75, 1].map(t => `rgb(${fn(lo + (hi - lo) * t)})`).join(',')})"></div><div class="ends"><span>${fmt(lo, l.d)}</span><span>${fmt(hi, l.d)}</span></div>`;
 }
 function cmpProbe(lngLat) {
@@ -2798,7 +2856,7 @@ function cmpProbe(lngLat) {
   CMP.maps.forEach(m => m.getSource('pt') && m.getSource('pt').setData(pt));
   if (!inside) { $('cmpRead').innerHTML = 'Hors de la parcelle.'; return; }
   const val = side => { const l = CMP.layers.find(x => x.id === $(side ? 'cmpSelB' : 'cmpSelA').value); if (!l) return '–'; const v = l.grid[k];
-    if (l.kind === 'zones') { const d = l.defs.find(x => x.id === v); return d ? esc(d.name) : '–'; }
+    if (l.defs) { const d = l.defs.find(x => x.id === v); return d ? esc(d.name) : '–'; }
     return Number.isFinite(v) ? fmt(v, l.d) : '<span style="font-weight:400;opacity:.7">pas de donnée ici</span>'; };
   const nm = side => { const l = CMP.layers.find(x => x.id === $(side ? 'cmpSelB' : 'cmpSelA').value); return l ? esc(l.label) : ''; };
   $('cmpRead').innerHTML = CMP.maps.length > 1 ? `<div>${nm(0)} : <b>${val(0)}</b></div><div>${nm(1)} : <b>${val(1)}</b></div>` : nm(0) ? `<div>${nm(0)} : <b>${val(0)}</b></div>` : 'Dans la parcelle.';
@@ -2897,7 +2955,7 @@ function cmpZoneStats() {
   const ha = inZ.length * g.cell * g.cell / 1e4;
   const row = side => {
     const l = CMP.layers.find(x => x.id === $(side ? 'cmpSelB' : 'cmpSelA').value); if (!l) return '';
-    if (l.kind === 'zones') { const cnt = new Map(); for (const k of inZ) cnt.set(l.grid[k], (cnt.get(l.grid[k]) || 0) + 1); return `<tr><td>${esc(l.label)}</td><td colspan="3">${[...cnt].sort((a, b) => b[1] - a[1]).map(([v, n]) => { const d = l.defs.find(x => x.id === v); return `${esc(d ? d.name : '?')} ${Math.round(100 * n / inZ.length)} %`; }).join(' · ')}</td></tr>`; }
+    if (l.defs) { const cnt = new Map(); for (const k of inZ) cnt.set(l.grid[k], (cnt.get(l.grid[k]) || 0) + 1); return `<tr><td>${esc(l.label)}</td><td colspan="3">${[...cnt].sort((a, b) => b[1] - a[1]).map(([v, n]) => { const d = l.defs.find(x => x.id === v); return `${esc(d ? d.name : '?')} ${Math.round(100 * n / inZ.length)} %`; }).join(' · ')}</td></tr>`; }
     const z = C.describe(Float32Array.from(inZ, k => l.grid[k])), all = C.describe(l.grid), dif = z.mean - all.mean;
     return `<tr><td>${esc(l.label)}</td><td><b>${fmt(z.mean, l.d)}</b></td><td>${fmt(z.p5, l.d)}–${fmt(z.p95, l.d)}</td><td>${fmt(all.mean, l.d)} (${dif >= 0 ? '+' : ''}${fmt(all.mean ? 100 * dif / all.mean : 0, 0)} %)</td></tr>`;
   };
@@ -3424,7 +3482,7 @@ $('sprKml').onclick = () => $('irrKml').onclick();
 S.fsmaps = []; S.trials = [];
 async function loadTrials() {
   try { const m = await DB.get('meta', 'trials'); S.trials = (m && m.list) || []; } catch (e) { S.trials = []; }
-  try { const M = await DB.all('meta'); S.fsmaps = M.filter(x => /^fsmap\|/.test(x.k)); S.elevs = M.filter(x => /^elev\|/.test(x.k)); } catch (e) { S.fsmaps = []; S.elevs = []; }
+  try { const M = await DB.all('meta'); S.fsmaps = M.filter(x => /^fsmap\|/.test(x.k)); S.elevs = M.filter(x => /^elev\|/.test(x.k)); S.soils = M.filter(x => /^soil\|/.test(x.k)); } catch (e) { S.fsmaps = []; S.elevs = []; S.soils = []; }
 }
 async function saveTrials() { await DB.put('meta', { k: 'trials', list: S.trials }); }
 const fieldTrials = () => S.field ? S.trials.filter(t => t.fieldId === S.field.id) : [];
@@ -3667,7 +3725,7 @@ function gridOpen(t) {
   $('grUnitW').hidden = t.type !== 'X'; gridShow();
   if (CMP.mode === 'tools') { $('cmpGridBox').hidden = false; gridFillAxes(); gridTable(); $('cmpZone').hidden = true; return; }
   const g = S.g, layer = side => CMP.layers.find(x => x.id === $(side ? 'cmpSelB' : 'cmpSelA').value);
-  const mean = (l, ring) => { if (!l || l.kind === 'zones') return '–'; const v = ringMean(l.grid, ring); return Number.isFinite(v) ? fmt(v, l.d) : '–'; };
+  const mean = (l, ring) => { if (!l || l.defs) return '–'; const v = ringMean(l.grid, ring); return Number.isFinite(v) ? fmt(v, l.d) : '–'; };
   const A = layer(0), B = layer(1), u = gridUnit(t);
   $('cmpZone').hidden = false;
   $('cmpZone').innerHTML = `<b>${esc(t.name)}</b> · ${t.rows * t.cols} carrés<div class="scroll"><table><tr><th>Carré</th><th>Valeur (${esc(u)})</th><th>Note</th><th>${A ? esc(A.label) : ''}</th><th>${B ? esc(B.label) : ''}</th></tr>${t.cells.map(c => `<tr><td><b>${c.name}</b></td><td>${Number.isFinite(c.value) ? fmt(c.value, 0) : '–'}</td><td>${esc(c.note || '')}</td><td>${mean(A, c.ring)}</td><td>${mean(B, c.ring)}</td></tr>`).join('')}</table></div>`;
