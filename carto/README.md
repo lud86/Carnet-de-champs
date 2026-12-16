@@ -125,3 +125,7 @@ Dans l'autre sens : avec le dossier Fields relié, si `TrackLines.txt` ou `Headl
 ## Analyses de sol
 
 Onglet Cartes, « Importer des analyses de sol (.zip) » (ou import d'un fichier : un shapefile avec des colonnes de teneurs est reconnu tout seul) : zonage eRM Fertilio de Terrena ou tout shapefile / GeoJSON de teneurs. Colonnes reconnues : pH (PHE), P2O5, K2O, MgO, CaO, MO, CEC, B, Cu, Mn, Zn, et le type de sol (NomProfil). Seuls les polygones qui portent des valeurs sont gardés ; ils sont reportés sur la grille de chaque parcelle qu'ils recouvrent (au moins 10 %), par la géométrie. meta `soil|parcelle|fichier` (synchronisé) ; groupe « Analyses de sol · <fichier> » dans Cartes et Comparer ; le type de sol est une couche par classes (légende par nom).
+
+## Cartes de valeurs importées (résistivité…)
+
+Même bouton (ou import d'un fichier) : shapefile de polygones issus d'une image (colonne DN, ou une seule valeur numérique), reprojeté avec son .prj (Lambert 93 accepté), un fichier par couche. DN 0 = hors mesure. Reporté sur la grille de chaque parcelle recouverte (au moins 10 %), report limité à l'emprise de chaque polygone (milliers de petits polygones). meta `vmap|parcelle|lot`, groupe au nom du fichier dans Cartes et Comparer. Résistivité Géocarta : « Résistivité voie N (indice, a–b Ω·m) » d'après le nom du fichier ; les valeurs sont l'indice 0–255 de l'image, pas des Ω·m.

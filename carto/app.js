@@ -353,12 +353,61 @@ async function importSoil(gj, fname) {
   if (S.field) { renderMapList(); }
   flash(nf ? `Analyses de sol importées sur ${nf} parcelle(s) (${nv} teneurs${profK ? ' et type de sol' : ''}). Onglet Cartes, groupe « Analyses de sol ».` : 'Le zonage ne recouvre aucune parcelle de Carto Plaine (au moins 10 % de la surface).', 9000);
 }
+// ---------- Cartes de valeurs importées (résistivité Géocarta, conductivité…) ----------
+// shapefile de polygones issus d'une image (colonne DN ou une seule valeur numérique), un fichier par couche (ex. voies
+// 1, 2, 3 de la résistivité) : chaque couche reportée sur la grille des parcelles recouvertes (meta 'vmap|parcelle|lot').
+const fcList = gj => (Array.isArray(gj) ? gj : [gj]).filter(x => x && x.features);
+function numAttr(fc) { const p = (fc && fc.features[0] && fc.features[0].properties) || {}; const ks = Object.keys(p).filter(k => Number.isFinite(+p[k]) && p[k] !== '' && p[k] !== null); return ks.find(k => /^(dn|value|valeur|val|res|resist\w*|ce|ec|cond\w*)$/i.test(k)) || (ks.length === 1 ? ks[0] : null); }
+function vmapLooks(gj) { const L = fcList(gj); return L.some(fc => { const p = (fc.features[0] && fc.features[0].properties) || {}; return 'DN' in p || 'dn' in p; }) || L.reduce((s, fc) => s + fc.features.length, 0) > 300; }
+function burnBox(lab, g, mask, rings, id) { // comme burnPolygon, limité à l'emprise du polygone (milliers de petits polygones)
+  let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; for (const p of rings[0]) { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); }
+  const i0 = Math.max(0, Math.floor((x0 - g.west) / g.dLon)), i1 = Math.min(g.nx - 1, Math.floor((x1 - g.west) / g.dLon)), j0 = Math.max(0, Math.floor((g.north - y1) / g.dLat)), j1 = Math.min(g.ny - 1, Math.floor((g.north - y0) / g.dLat));
+  for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { const k = j * g.nx + i; if (!mask[k]) continue; const c = C.cellCenter(g, i, j); if (C.pointInPolygon(c[0], c[1], rings)) lab[k] = id; }
+}
+function vmapLabel(fileName, set) {
+  const v = /voie\s*(\d)/i.exec(fileName), rng = /\((\d+)\s*-\s*(\d+)\)/.exec(fileName), res = /r.?sistivit|resist|arp|geocarta/i.test(set + ' ' + fileName);
+  if (res && v) return `Résistivité voie ${v[1]} (indice${rng ? `, ${rng[1]}–${rng[2]} Ω·m` : ''})`;
+  return String(fileName || set).replace(/[_]+/g, ' ').trim();
+}
+async function importVmaps(gj, fname) {
+  const L = fcList(gj); if (!L.length) return flash('Aucune forme lue.');
+  const set = fname.replace(/\.zip$/i, '').replace(/^[0-9a-f]{8}-/, '').replace(/_/g, ' ').trim(), date = new Date().toISOString();
+  const layers = L.map((fc, i) => {
+    const a = numAttr(fc), feats = fc.features.filter(f => f.geometry && Number.isFinite(+f.properties[a]) && (a.toLowerCase() !== 'dn' || +f.properties[a] > 0)); // DN 0 = hors mesure
+    return { label: vmapLabel(fc.fileName || `Couche ${i + 1}`, set), attr: a, feats };
+  }).filter(x => x.attr && x.feats.length).sort((p, q) => p.label.localeCompare(q.label, 'fr'));
+  if (!layers.length) return flash('Pas de valeur numérique reconnue dans ce fichier.');
+  let bb = [180, 90, -180, -90]; for (const l of layers) for (const f of l.feats) for (const pg of (f.geometry.type === 'Polygon' ? [f.geometry.coordinates] : f.geometry.coordinates)) for (const p of pg[0]) { bb = [Math.min(bb[0], p[0]), Math.min(bb[1], p[1]), Math.max(bb[2], p[0]), Math.max(bb[3], p[1])]; }
+  if (Math.abs(bb[0]) > 180 || Math.abs(bb[1]) > 90) return flash('Coordonnées non géographiques : il manque le fichier .prj dans le .zip.', 8000);
+  let nf = 0;
+  for (const [fi, fd] of S.fields.entries()) {
+    status(`Report sur les parcelles… ${fi + 1}/${S.fields.length}`, (fi + 1) / S.fields.length);
+    const fb = C.bboxOf(fd.rings); if (fb[0] > bb[2] || fb[2] < bb[0] || fb[1] > bb[3] || fb[3] < bb[1]) continue;
+    const g = fd.g, mask = C.gridMask(g, fd.rings), n = g.nx * g.ny, out = [];
+    let tot = 0; for (let k = 0; k < n; k++) if (mask[k]) tot++;
+    for (const l of layers) {
+      const lab = new Int32Array(n), vals = [0];
+      for (const f of l.feats) {
+        const polys = f.geometry.type === 'Polygon' ? [f.geometry.coordinates] : f.geometry.type === 'MultiPolygon' ? f.geometry.coordinates : [];
+        for (const rings of polys) { let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; for (const p of rings[0]) { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); } if (x0 > fb[2] || x1 < fb[0] || y0 > fb[3] || y1 < fb[1]) continue; vals.push(+f.properties[l.attr]); burnBox(lab, g, mask, rings, vals.length - 1); }
+      }
+      let cnt = 0; const grid = Float32Array.from(lab, x => x ? (cnt++, vals[x]) : NaN);
+      if (cnt / tot >= 0.1) out.push({ label: l.label, grid });
+    }
+    if (!out.length) continue;
+    await DB.put('meta', { k: `vmap|${fd.id}|${slug(set)}`, fieldId: fd.id, name: set, date, layers: out }); nf++;
+    await new Promise(r => setTimeout(r, 0));
+  }
+  status(''); await loadTrials(); if (S.field) renderMapList();
+  flash(nf ? `« ${set} » importé sur ${nf} parcelle(s) : ${layers.length} couche(s). Onglet Cartes et Comparer.` : 'Cette carte ne recouvre aucune parcelle de Carto Plaine (au moins 10 % de la surface).', 9000);
+}
 $('inSoil').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
   try {
     const gj = /\.(geo)?json$/i.test(f.name) ? JSON.parse(await f.text()) : await shp(await f.arrayBuffer());
-    if (!soilLooks(gj)) return flash('Pas de colonne de teneur reconnue (pH, P2O5, K2O, MgO, CaO…).', 8000);
-    await importSoil(gj, f.name);
+    if (soilLooks(gj)) await importSoil(gj, f.name);
+    else if (vmapLooks(gj) || numAttr(fcList(gj)[0])) await importVmaps(gj, f.name);
+    else flash('Pas de valeur numérique reconnue dans ce fichier.', 8000);
   } catch (err) { flash('Analyses de sol : ' + err.message, 8000); }
 };
 // ---------- Lignes de guidage AgOpenGPS ----------
@@ -500,7 +549,7 @@ $('inFile').onchange = async e => {
     const zip = await JSZip.loadAsync(await f.arrayBuffer());
     const names = Object.keys(zip.files);
     if (names.some(n => /\.shp$/i.test(n)) && !names.some(n => /boundary\.txt$/i.test(n))) {
-      const gj = await shp(await f.arrayBuffer()); if (soilLooks(gj)) { await importSoil(gj, f.name); return; }
+      const gj = await shp(await f.arrayBuffer()); if (soilLooks(gj)) { await importSoil(gj, f.name); return; } if (vmapLooks(gj)) { await importVmaps(gj, f.name); return; }
       await importPolygonsGeoJSON(gj, f.name, 'Shapefile'); return;
     }
     const entries = names.filter(n => !zip.files[n].dir && /\.(txt|kml)$/i.test(n)).map(n => ({ path: n, size: zip.files[n]._data ? zip.files[n]._data.uncompressedSize : 0, text: () => zip.files[n].async('string') }));
@@ -2255,6 +2304,7 @@ function layerGroup(l) {
   if (b) return [`Biomasse ${cp(b.camp)} · ${STAGE[b.stage]}`, l.label.replace(` ${STAGE[b.stage]}`, '').replace(` ${b.camp}`, '').replace(/ (fin montaison|couvert)/, '')];
   if (id.startsWith('fs:')) return ['Cartes Farmstar', l.label];
   if (id.startsWith('el:')) return ['Relief (AgOpenGPS)', l.label];
+  if (id.startsWith('vm:')) return [l.vmap ? l.vmap.name : 'Cartes importées', l.label];
   if (id.startsWith('so:')) return [`Analyses de sol${l.soil && l.soil.name ? ' · ' + l.soil.name : ''}`, l.label];
   if (id.startsWith('ap:')) return [`Application ${frDate(l.app.date)}${l.app.prescription ? ' · carte ' + l.app.prescription : ''}`, l.short];
   if (id === 'pot' || id === 'potsd') return ['Potentiel sur plusieurs années', l.label];
@@ -2289,6 +2339,7 @@ function layersOfField() {
   // applications réelles (RateController, lues par le Carnet sur la tablette)
   const fa = S.field && S.field.carnetId && CARNET.data ? (CARNET.data.applications || []).filter(a => a.fieldId === S.field.carnetId && a.grid && a.grid.v) : [];
   for (const a of fa.sort((p, q) => String(q.date).localeCompare(String(p.date)))) L.push(lazyL({ id: 'ap:' + a.id, label: `Dose appliquée ${a.product || ''} ${frDate(a.date)} (${a.unit || 'L/ha'})`, short: `Dose appliquée ${a.product || ''} (${a.unit || 'L/ha'})`, app: a, kind: 'bio', d: 1 }, () => carnetGrid(a, S.g, S.mask)));
+  for (const m of (S.vmaps || []).filter(x => S.field && x.fieldId === S.field.id && x.layers)) m.layers.forEach((l, i) => { if (l.grid && l.grid.length === S.g.nx * S.g.ny) L.push({ id: `vm:${m.k}|${i}`, label: l.label, grid: Float32Array.from(l.grid, (x, k) => S.mask[k] ? x : NaN), kind: 'vmap', d: 0, vmap: m }); });
   for (const m of (S.soils || []).filter(x => S.field && x.fieldId === S.field.id && x.vars)) {
     for (const v of SOIL_VARS) { const gr = m.vars[v.k]; if (gr && gr.length === S.g.nx * S.g.ny) L.push({ id: `so:${m.k}|${v.k}`, label: v.label, grid: Float32Array.from(gr, (x, k) => S.mask[k] ? x : NaN), kind: 'soil', d: v.d, inv: v.inv, soil: m }); }
     if (m.prof && m.prof.length === S.g.nx * S.g.ny && m.profNames && m.profNames.length) L.push({ id: `so:${m.k}|prof`, label: 'Type de sol', grid: Float32Array.from(m.prof, (x, k) => S.mask[k] && x > 0 ? x : NaN), kind: 'soilcat', d: 0, soil: m, defs: m.profNames.map((n, i) => ({ id: i + 1, name: n, color: SOIL_COLORS[i % SOIL_COLORS.length] })) });
@@ -3482,7 +3533,7 @@ $('sprKml').onclick = () => $('irrKml').onclick();
 S.fsmaps = []; S.trials = [];
 async function loadTrials() {
   try { const m = await DB.get('meta', 'trials'); S.trials = (m && m.list) || []; } catch (e) { S.trials = []; }
-  try { const M = await DB.all('meta'); S.fsmaps = M.filter(x => /^fsmap\|/.test(x.k)); S.elevs = M.filter(x => /^elev\|/.test(x.k)); S.soils = M.filter(x => /^soil\|/.test(x.k)); } catch (e) { S.fsmaps = []; S.elevs = []; S.soils = []; }
+  try { const M = await DB.all('meta'); S.fsmaps = M.filter(x => /^fsmap\|/.test(x.k)); S.elevs = M.filter(x => /^elev\|/.test(x.k)); S.soils = M.filter(x => /^soil\|/.test(x.k)); S.vmaps = M.filter(x => /^vmap\|/.test(x.k)); } catch (e) { S.fsmaps = []; S.elevs = []; S.soils = []; S.vmaps = []; }
 }
 async function saveTrials() { await DB.put('meta', { k: 'trials', list: S.trials }); }
 const fieldTrials = () => S.field ? S.trials.filter(t => t.fieldId === S.field.id) : [];
