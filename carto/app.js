@@ -2612,6 +2612,10 @@ function cmpMap(el) {
     m.addLayer({ id: 'irr-wet', type: 'fill', source: 'irr', filter: ['==', ['get', 'k'], 'wet'], paint: { 'fill-color': '#f59e0b', 'fill-opacity': 0.3 } });
     m.addLayer({ id: 'irr-edge', type: 'line', source: 'irr', filter: ['==', ['get', 'k'], 'edge'], paint: { 'line-color': '#f97316', 'line-width': 5, 'line-opacity': 0.9 } });
     m.addLayer({ id: 'irr-line', type: 'line', source: 'irr', filter: ['==', ['get', 'k'], 'pass'], paint: { 'line-color': '#1d4ed8', 'line-width': 3 } });
+    m.addLayer({ id: 'irr-turn', type: 'line', source: 'irr', filter: ['==', ['get', 'k'], 'turn'], paint: { 'line-color': '#64748b', 'line-width': 1.5, 'line-dasharray': [2, 2] } });
+    m.addLayer({ id: 'irr-arrow', type: 'line', source: 'irr', filter: ['==', ['get', 'k'], 'arrow'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#facc15', 'line-width': 3 } });
+    m.addLayer({ id: 'irr-start', type: 'circle', source: 'irr', filter: ['==', ['get', 'k'], 'start'], paint: { 'circle-radius': 8, 'circle-color': '#16a34a', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
+    m.addLayer({ id: 'irr-stop', type: 'circle', source: 'irr', filter: ['==', ['get', 'k'], 'stop'], paint: { 'circle-radius': 8, 'circle-color': '#dc2626', 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
     m.addLayer({ id: 'irr-end', type: 'circle', source: 'irr', filter: ['==', ['get', 'k'], 'end'], paint: { 'circle-radius': 4, 'circle-color': '#1d4ed8', 'circle-stroke-color': '#fff', 'circle-stroke-width': 1.5 } });
     m.addSource('iso', { type: 'geojson', data: EMPTY });
     m.addLayer({ id: 'iso-fill', type: 'fill', source: 'iso', filter: ['==', ['get', 'k'], 'p'], paint: { 'fill-color': ['get', 'c'], 'fill-opacity': 0.22 } });
@@ -2977,7 +2981,19 @@ function irrShow(i) {
   const sq = (q, k) => ({ type: 'Feature', properties: { k }, geometry: { type: 'Polygon', coordinates: [[[q[0] - h, q[1] - h], [q[0] + h, q[1] - h], [q[0] + h, q[1] + h], [q[0] - h, q[1] + h], [q[0] - h, q[1] - h]].map(F.from)] } });
   (P.dry || []).forEach(q => feats.push(sq(q, 'dry'))); (P.wet || []).forEach(q => feats.push(sq(q, 'wet')));
   const ref = P.ax.edge || P.ax.curve; if (ref) feats.push({ type: 'Feature', properties: { k: 'edge' }, geometry: { type: 'LineString', coordinates: ref.map(F.from) } });
-  P.lines.forEach(l => { feats.push({ type: 'Feature', properties: { k: 'pass' }, geometry: { type: 'LineString', coordinates: l } }); [l[0], l[l.length - 1]].forEach(p => feats.push({ type: 'Feature', properties: { k: 'end' }, geometry: { type: 'Point', coordinates: p } })); });
+  if (P.ord) { // pulvérisateur : flèches du sens de travail, demi-tours en pointillé, départ et arrivée
+    const ln = (pts, k) => feats.push({ type: 'Feature', properties: { k }, geometry: { type: 'LineString', coordinates: pts.map(F.from) } });
+    P.ord.forEach((l, i) => {
+      ln(l, 'pass');
+      const L = plLen(l), nA = Math.max(1, Math.round(L / 120));
+      for (let a = 0; a < nA; a++) { let t = L * (a + 0.5) / nA, j = 0; while (j < l.length - 2 && t > Math.hypot(l[j + 1][0] - l[j][0], l[j + 1][1] - l[j][1])) { t -= Math.hypot(l[j + 1][0] - l[j][0], l[j + 1][1] - l[j][1]); j++; }
+        const A = l[j], B = l[j + 1], d = Math.hypot(B[0] - A[0], B[1] - A[1]) || 1, ux = (B[0] - A[0]) / d, uy = (B[1] - A[1]) / d, f = Math.min(1, t / d), tip = [A[0] + (B[0] - A[0]) * f + ux * 6, A[1] + (B[1] - A[1]) * f + uy * 6], s = 9;
+        ln([[tip[0] - ux * s - uy * s * 0.7, tip[1] - uy * s + ux * s * 0.7], tip, [tip[0] - ux * s + uy * s * 0.7, tip[1] - uy * s - ux * s * 0.7]], 'arrow'); }
+      if (i + 1 < P.ord.length) ln([l[l.length - 1], P.ord[i + 1][0]], 'turn');
+    });
+    const st = P.ord[0], en = P.ord[P.ord.length - 1];
+    if (st) { feats.push({ type: 'Feature', properties: { k: 'start' }, geometry: { type: 'Point', coordinates: F.from(st[0]) } }); feats.push({ type: 'Feature', properties: { k: 'stop' }, geometry: { type: 'Point', coordinates: F.from(en[en.length - 1]) } }); }
+  } else P.lines.forEach(l => { feats.push({ type: 'Feature', properties: { k: 'pass' }, geometry: { type: 'LineString', coordinates: l } }); [l[0], l[l.length - 1]].forEach(p => feats.push({ type: 'Feature', properties: { k: 'end' }, geometry: { type: 'Point', coordinates: p } })); });
   CMP.irrGeo = { type: 'FeatureCollection', features: feats };
   CMP.maps.forEach(m => m.getSource('irr') && m.getSource('irr').setData(CMP.irrGeo));
   document.querySelectorAll(CMP.irr.kind === 'spr' ? '#sprRes tr[data-i]' : '#irrRes tr[data-i]').forEach(tr => tr.classList.toggle('on', +tr.dataset.i === i));
@@ -3043,12 +3059,14 @@ function sprPlan(G, ax, o, F) {
       for (let k = 0; k + 1 < xs.length; k += 2) { const x0 = xs[k][0] + Hd, x1 = xs[k + 1][0] - Hd; if (x1 - x0 < 10) continue; segs.push({ pts: [unrot([x0, y]), unrot([x1, y])], ob: (xs[k][1] > Math.PI / 6 ? 1 : 0) + (xs[k + 1][1] > Math.PI / 6 ? 1 : 0) }); }
     }
   }
+  // sens de travail : aller-retour, un passage sur deux dans l'autre sens
+  const ord = segs.map((sg, k) => k % 2 ? sg.pts.slice().reverse() : sg.pts);
   const lens = segs.map(s => plLen(s.pts)), len = lens.reduce((s, v) => s + v, 0), turns = Math.max(0, segs.length - 1), obl = segs.reduce((s, x) => s + x.ob, 0), fOb = segs.length ? obl / (2 * segs.length) : 0;
   const per = plLen(G.RM[0]);
   const headLen = o.nH > 0 ? Array.from({ length: o.nH }, (_, k) => Math.max(0, per - 8 * W * (k + 0.5))).reduce((s, v) => s + v, 0) : 0;
   const v = o.V / 3.6, tWork = (len + headLen) / v, tTurn = turns * o.T * (1 + 0.5 * fOb);
   const over = span > 0 ? (n * W - span) / span * 100 : 0, short = lens.filter(x => x < 100).length;
-  return { ax, nSeg: segs.length, turns, obl, short, over, len, headLen, t: tWork + tTurn, tTurn, lines: segs.map(s => s.pts.map(F.from)), cost: tWork + tTurn + short * o.T + (ax.ref ? 1 : 0) };
+  return { ax, nSeg: segs.length, turns, obl, short, over, len, headLen, t: tWork + tTurn, tTurn, lines: ord.map(l => l.map(F.from)), ord, cost: tWork + tTurn + short * o.T + (ax.ref ? 1 : 0) };
 }
 const hm = sec => { const m = Math.round(sec / 60); return m >= 60 ? `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, '0')}` : `${m} min`; };
 function sprRun() {
@@ -3058,7 +3076,7 @@ function sprRun() {
   CMP.irr = { F, plans, cur: 0, kind: 'spr' };
   const L = 'ABCDEFGH', b = plans[0];
   $('sprRes').innerHTML = plans.length ? `<div class="scroll"><table><tr><th></th><th>Alignement</th><th>Passages</th><th>Demi-tours</th><th>Bouts en biais</th><th>Passages courts (&lt; 100 m)</th><th>Recouvrement dernière passe</th><th>Temps</th></tr>${plans.map((p, i) => `<tr data-i="${i}" style="cursor:pointer"><td><b>${L[i]}</b>${i === 0 ? ' <span class="pill">conseillée</span>' : ''}</td><td>${esc(p.ax.label)}</td><td>${p.nSeg}</td><td>${p.turns}</td><td>${p.obl}</td><td>${p.short}</td><td>${fmt(p.over, 0)} %</td><td><b>${hm(p.t)}</b> <small>(dont ${hm(p.tTurn)} de demi-tours)</small></td></tr>`).join('')}</table></div>
-    <p class="hint">${plans.length > 1 ? `<b>Proposition A conseillée</b> : ${hm(b.t)} pour ${b.nSeg} passages et ${b.turns} demi-tours${b.obl ? `, dont ${b.obl} bout(s) en biais` : ', tous les bouts d\'équerre'}${plans[1] ? `, soit ${hm(Math.max(0, plans[1].t - b.t))} de moins que la proposition B` : ''}. ` : ''}Temps hors remplissages et trajets. Touchez une ligne pour l'afficher.</p>` : '<p class="hint">Aucune bordure exploitable.</p>';
+    <p class="hint">${plans.length > 1 ? `<b>Proposition A conseillée</b> : ${hm(b.t)} pour ${b.nSeg} passages et ${b.turns} demi-tours${b.obl ? `, dont ${b.obl} bout(s) en biais` : ', tous les bouts d\'équerre'}${plans[1] ? `, soit ${hm(Math.max(0, plans[1].t - b.t))} de moins que la proposition B` : ''}. ` : ''}Sur la carte : <b style="color:#ca8a04">flèches jaunes</b> = sens de travail, <b style="color:#16a34a">point vert</b> = premier passage, <b style="color:#dc2626">point rouge</b> = fin, pointillés = demi-tours. Temps hors remplissages et trajets. Touchez une ligne pour l'afficher.</p>` : '<p class="hint">Aucune bordure exploitable.</p>';
   $('sprRes').querySelectorAll('tr[data-i]').forEach(tr => tr.onclick = () => irrShow(+tr.dataset.i));
   irrShow(0);
 }
