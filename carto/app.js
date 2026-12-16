@@ -99,6 +99,10 @@ mapReady.then(() => {
   map.addLayer({ id: 'field-sel', type: 'line', source: 'fields', filter: ['==', ['get', 'id'], ''], paint: { 'line-color': '#e0a526', 'line-width': 3 } });
   map.addSource('zdrawn', { type: 'geojson', data: EMPTY });
   map.addLayer({ id: 'zdrawn', type: 'line', source: 'zdrawn', paint: { 'line-color': ['get', 'color'], 'line-width': 2.5, 'line-dasharray': [2, 1] } });
+  map.addSource('aog', { type: 'geojson', data: EMPTY });
+  map.addLayer({ id: 'aog-line', type: 'line', source: 'aog', layout: { visibility: S.aogOn ? 'visible' : 'none', 'line-cap': 'round' }, paint: { 'line-color': ['case', ['==', ['get', 'k'], 'bnd'], '#a78bfa', '#ec4899'], 'line-width': ['case', ['==', ['get', 'cur'], 1], 3, 2], 'line-dasharray': ['case', ['==', ['get', 'k'], 'ab'], ['literal', [1]], ['literal', [3, 1.5]]] } });
+  map.on('click', 'aog-line', e => { const f = e.features[0]; if (f && !S.drawing) flash(`Ligne AgOpenGPS : ${f.properties.name || 'sans nom'}${f.properties.field ? ' · ' + f.properties.field : ''}`, 3000); });
+  aogShow();
   map.addSource('samples', { type: 'geojson', data: EMPTY });
   map.addLayer({ id: 'samples', type: 'circle', source: 'samples', paint: { 'circle-radius': 6, 'circle-color': '#e0a526', 'circle-stroke-color': '#16201a', 'circle-stroke-width': 2 } });
   map.addSource('draw', { type: 'geojson', data: EMPTY });
@@ -121,9 +125,9 @@ function initViewOpts() {
   $('optCell').onchange = () => { S.view.cell = +$('optCell').value; save(); if (S.shown && S.shown.kind === 'yield') { const y = S.yields.find(x => x.id === S.shown.id); if (y) showYield(y); } };
   $('optSmooth').onchange = () => { S.view.smooth = $('optSmooth').checked; save(); if (S.redraw && map.getLayoutProperty('grid', 'visibility') === 'visible') S.redraw(); };
 }
-document.querySelectorAll('#basemap button').forEach(b => b.onclick = () => {
+document.querySelectorAll('#basemap button[data-b]').forEach(b => b.onclick = () => {
   S.base = b.dataset.b;
-  document.querySelectorAll('#basemap button').forEach(x => x.classList.toggle('on', x === b));
+  document.querySelectorAll('#basemap button[data-b]').forEach(x => x.classList.toggle('on', x === b));
   map.setLayoutProperty('ortho', 'visibility', S.base === 'ortho' ? 'visible' : 'none');
   map.setLayoutProperty('osm', 'visibility', S.base === 'osm' ? 'visible' : 'none');
 });
@@ -273,7 +277,7 @@ async function loadFields() {
   if (S.field) $('fieldSel').value = S.field.id;
   await mapReady;
   map.getSource('fields').setData({ type: 'FeatureCollection', features: S.fields.map(f => ({ type: 'Feature', properties: { id: f.id, name: f.name }, geometry: { type: 'Polygon', coordinates: f.rings } })) });
-  renderFieldList();
+  renderFieldList(); aogShow();
   if (S.fields.length && !S.field) {
     const b = S.fields.reduce((a, f) => { const x = C.bboxOf(f.rings); return [Math.min(a[0], x[0]), Math.min(a[1], x[1]), Math.max(a[2], x[2]), Math.max(a[3], x[3])]; }, [180, 90, -180, -90]);
     map.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: 30, duration: 0 });
@@ -306,11 +310,39 @@ async function deleteField(id) {
   await loadFields(); refreshAll();
 }
 
+// ---------- Lignes de guidage AgOpenGPS ----------
+// importées avec le dossier Fields (TrackLines.txt, ABLines.txt, CurveLines.txt) ; lignes AB prolongées sur toute la parcelle.
+// Bouton « Lignes AOG » de la carte : affichées sur la carte principale (toutes les parcelles) et dans Comparer / Tracés.
+S.aogOn = (() => { try { return localStorage.getItem('cp-aog') !== '0'; } catch (e) { return true; } })();
+function aogFeatures(f, cur) {
+  if (!f || !f.guides || !f.guides.length) return [];
+  const b = C.bboxOf(f.rings), lat = (b[1] + b[3]) / 2, mx = C.mPerDegLon(lat), my = C.mPerDegLat(lat), ext = Math.hypot((b[2] - b[0]) * mx, (b[3] - b[1]) * my) + 100;
+  return f.guides.filter(g => g.vis !== false && g.pts && g.pts.length >= 2).map(g => {
+    let pts = g.pts;
+    if (g.kind === 'ab') { const [A, B] = pts, dx = (B[0] - A[0]) * mx, dy = (B[1] - A[1]) * my, L = Math.hypot(dx, dy) || 1, c = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2], ux = dx / L * ext / mx, uy = dy / L * ext / my;
+      pts = [[c[0] - ux, c[1] - uy], [c[0] + ux, c[1] + uy]]; }
+    return { type: 'Feature', properties: { k: g.kind, name: g.name || '', field: f.name, cur: cur ? 1 : 0 }, geometry: { type: 'LineString', coordinates: pts } };
+  });
+}
+function aogShow() {
+  const fc = { type: 'FeatureCollection', features: S.fields.flatMap(f => aogFeatures(f, S.field && f.id === S.field.id)) };
+  if (map.getSource && map.getSource('aog')) { map.getSource('aog').setData(fc); map.setLayoutProperty('aog-line', 'visibility', S.aogOn ? 'visible' : 'none'); }
+  const cf = S.field && (S.fields.find(f => f.id === S.field.id) || S.field), cur = { type: 'FeatureCollection', features: cf ? aogFeatures(cf, true) : [] };
+  (typeof CMP !== 'undefined' ? CMP.maps : []).forEach(m => { if (m.getSource('aog')) { m.getSource('aog').setData(cur); m.setLayoutProperty('aog-line', 'visibility', S.aogOn ? 'visible' : 'none'); } });
+  const n = S.fields.reduce((s, f) => s + ((f.guides || []).length), 0);
+  ['btnAog', 'cmpAog'].forEach(id => { const b = $(id); if (b) { b.classList.toggle('on', S.aogOn); b.title = n ? `${n} ligne(s) de guidage AgOpenGPS : afficher ou masquer` : 'Aucune ligne de guidage : importez le dossier Fields d\'AgOpenGPS (TrackLines.txt)'; } });
+}
+function aogToggle() {
+  S.aogOn = !S.aogOn; try { localStorage.setItem('cp-aog', S.aogOn ? '1' : '0'); } catch (e) {}
+  aogShow();
+  if (S.aogOn && !S.fields.some(f => f.guides && f.guides.length)) flash('Aucune ligne de guidage pour l\'instant : importez le dossier Fields d\'AgOpenGPS (avec TrackLines.txt ou ABLines.txt).', 7000);
+}
+$('btnAog').onclick = aogToggle; $('cmpAog').onclick = aogToggle;
 async function selectField(id, keepView) {
   const f = S.fields.find(x => x.id === id); if (!f) return;
   S.field = f; S.g = f.g; S.mask = C.gridMask(f.g, f.rings);
   $('fieldSel').value = id;
-  map.setFilter('field-sel', ['==', ['get', 'id'], id]);
+  map.setFilter('field-sel', ['==', ['get', 'id'], id]); aogShow();
   const b = C.bboxOf(f.rings);
   if (!keepView) map.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: 40, duration: 600 });
   S.scenes = (await DB.byField('scenes', id)).sort((a, b2) => a.date.localeCompare(b2.date));
@@ -351,11 +383,11 @@ async function importEntries(entries) {
     byDir.get(dir)[name.toLowerCase()] = e;
   }
   const withCov = $('optCov').checked;
-  let n = 0, skipped = 0, k = 0;
+  let n = 0, skipped = 0, k = 0, ng = 0;
   for (const [dir, files] of byDir) {
     k++; status(`Lecture des parcelles… ${k}/${byDir.size}`, k / byDir.size);
     const name = dir.split('/').pop() || 'Parcelle';
-    let rings = null, coverage = null, source = '', aogOrigin = null;
+    let rings = null, coverage = null, source = '', aogOrigin = null, guides = null;
     try {
       if (files['field.txt'] && files['boundary.txt']) {
         const sf = C.parseFieldTxt(await files['field.txt'].text());
@@ -363,6 +395,8 @@ async function importEntries(entries) {
           const plane = C.LocalPlane(sf.lat, sf.lon);
           const r = C.parseBoundaryTxt(await files['boundary.txt'].text(), plane);
           if (r.length) { rings = r; source = 'AgOpenGPS'; aogOrigin = sf; }
+          const gt = {}; for (const [k, f] of [['tracks', 'tracklines.txt'], ['ab', 'ablines.txt'], ['curves', 'curvelines.txt']]) if (files[f] && (files[f].size || 0) < 5e6) gt[k] = await files[f].text();
+          if (Object.keys(gt).length) { try { guides = C.parseGuidance(gt, plane); } catch (e) { console.warn('guidage', dir, e); } }
           if (withCov && files['sections.txt'] && (files['sections.txt'].size || 0) < 15e6) {
             const cov = C.parseSectionsTxt(await files['sections.txt'].text(), plane, 30000);
             if (cov.length) coverage = cov;
@@ -375,11 +409,11 @@ async function importEntries(entries) {
       }
     } catch (err) { console.warn(dir, err); }
     if (!rings) { if (files['field.txt']) skipped++; continue; }
-    await saveField(name, rings, source, coverage, aogOrigin ? { aogOrigin } : undefined); n++;
+    await saveField(name, rings, source, coverage, aogOrigin ? Object.assign({ aogOrigin }, guides ? { guides } : {}) : undefined); n++; if (guides) ng += guides.length;
   }
   status('');
   await loadFields();
-  flash(`${n} parcelle(s) importée(s)${skipped ? `, ${skipped} sans contour ignorée(s)` : ''}.`);
+  flash(`${n} parcelle(s) importée(s)${skipped ? `, ${skipped} sans contour ignorée(s)` : ''}${ng ? `, ${ng} ligne(s) de guidage AgOpenGPS` : ''}.`); aogShow();
 }
 async function saveField(name, rings, source, coverage, extra) {
   const id = slug(name);
@@ -2622,6 +2656,9 @@ function cmpMap(el) {
     m.addLayer({ id: 'iso-pline', type: 'line', source: 'iso', filter: ['==', ['get', 'k'], 'p'], paint: { 'line-color': ['get', 'c'], 'line-width': 2.5 } });
     m.addLayer({ id: 'iso-buf', type: 'line', source: 'iso', filter: ['==', ['get', 'k'], 'b'], paint: { 'line-color': '#dc2626', 'line-width': 2.5, 'line-dasharray': [3, 2] } });
     if (CMP.iso) m.getSource('iso').setData(CMP.iso);
+    m.addSource('aog', { type: 'geojson', data: EMPTY });
+    m.addLayer({ id: 'aog-line', type: 'line', source: 'aog', layout: { visibility: S.aogOn ? 'visible' : 'none', 'line-cap': 'round' }, paint: { 'line-color': ['case', ['==', ['get', 'k'], 'bnd'], '#a78bfa', '#ec4899'], 'line-width': 2.5, 'line-dasharray': ['case', ['==', ['get', 'k'], 'ab'], ['literal', [1]], ['literal', [3, 1.5]]] } });
+    m.getSource('aog').setData({ type: 'FeatureCollection', features: aogFeatures(S.fields.find(f => f.id === S.field.id) || S.field, true) });
     m.addSource('grid', { type: 'geojson', data: EMPTY });
     m.addLayer({ id: 'grid-fill', type: 'fill', source: 'grid', paint: { 'fill-color': ['get', 'col'], 'fill-opacity': 0.55 } });
     m.addLayer({ id: 'grid-line', type: 'line', source: 'grid', paint: { 'line-color': ['case', ['==', ['get', 'sel'], 1], '#facc15', '#111827'], 'line-width': ['case', ['==', ['get', 'sel'], 1], 4, 1.5] } });

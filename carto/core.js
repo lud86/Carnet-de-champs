@@ -53,6 +53,41 @@
     return rings;
   }
 
+  // Lignes de guidage AgOpenGPS → [{ name, kind: 'ab' | 'curve', pts: [[lon,lat],...] }]
+  // TrackLines.txt (AOG 5.7+ : nom, cap, A « e,n », B « e,n », décalage, mode, visible, nombre de points, points « e,n,cap »),
+  // ABLines.txt (anciennes versions : « nom,cap en degrés,e,n » par ligne), CurveLines.txt (nom, cap, nombre, points)
+  function parseGuidance(t, plane) {
+    const out = [], P = (e, n) => { const w = plane.toWGS(n, e); return [w.lon, w.lat]; };
+    const xy = s => { const v = String(s || '').split(',').map(num); return v.length >= 2 && isFinite(v[0]) && isFinite(v[1]) ? v : null; };
+    if (t.tracks) {
+      const L = lines(t.tracks).filter(s => s.length); let i = L[0] && L[0].startsWith('$') ? 1 : 0;
+      while (i + 7 < L.length) {
+        const name = L[i], A = xy(L[i + 2]), B = xy(L[i + 3]), mode = parseInt(L[i + 5], 10), cnt = parseInt(L[i + 7], 10);
+        if (!A || !B || !isFinite(cnt) || cnt < 0) break;
+        const pts = []; for (let k = 0; k < cnt; k++) { const q = xy(L[i + 8 + k]); if (q) pts.push(P(q[0], q[1])); }
+        const vis = !/^false$/i.test(L[i + 6]);
+        if (mode === 2 || pts.length < 2) { if (Math.hypot(B[0] - A[0], B[1] - A[1]) > 0.5) out.push({ name, kind: 'ab', pts: [P(A[0], A[1]), P(B[0], B[1])], vis }); }
+        else if (mode === 4 || mode === 32 || mode === 8 || mode === 16) out.push({ name, kind: mode === 4 ? 'curve' : 'bnd', pts, vis });
+        i += 8 + cnt;
+      }
+    }
+    if (t.ab) for (const l of lines(t.ab)) {
+      const v = l.split(','); if (v.length < 4) continue;
+      const h = num(v[1]) * Math.PI / 180, e = num(v[2]), n = num(v[3]); if (![h, e, n].every(isFinite)) continue;
+      out.push({ name: v[0], kind: 'ab', pts: [P(e, n), P(e + 100 * Math.sin(h), n + 100 * Math.cos(h))], vis: true });
+    }
+    if (t.curves) {
+      const L = lines(t.curves).filter(s => s.length); let i = L[0] && L[0].startsWith('$') ? 1 : 0;
+      while (i + 2 < L.length) {
+        const name = L[i], cnt = parseInt(L[i + 2], 10); if (!isFinite(cnt) || cnt < 0) break;
+        const pts = []; for (let k = 0; k < cnt; k++) { const q = xy(L[i + 3 + k]); if (q) pts.push(P(q[0], q[1])); }
+        if (pts.length >= 2) out.push({ name, kind: 'curve', pts, vis: true });
+        i += 3 + cnt;
+      }
+    }
+    return out;
+  }
+
   // KML → liste de polygones (chacun = liste d'anneaux)
   function parseKml(text) {
     const polys = [];
@@ -558,7 +593,7 @@
   const DRAWN = [[43, 108, 176], [142, 68, 173], [211, 84, 0], [22, 160, 133], [192, 57, 43], [44, 62, 80], [241, 196, 15]];
 
   const Core = {
-    mPerDegLat, mPerDegLon, LocalPlane, parseFieldTxt, parseBoundaryTxt, parseKml, parseSectionsTxt, closeRing,
+    mPerDegLat, mPerDegLon, LocalPlane, parseFieldTxt, parseBoundaryTxt, parseGuidance, parseKml, parseSectionsTxt, closeRing,
     pointInRing, pointInPolygon, bboxOf, polygonAreaHa, makeGrid, cellCenter, gridMask, cellOf, sampleToGrid,
     finite, quantile, describe, cccS2, kmeans1d, classify, majorityFilter, fillGaps, burnPolygon, zoneStats,
     guessYieldAttr, guessUnitFactor, parseCsv, cleanYield, idwToGrid, gridToRects, writeShapefile, isClockwise,
