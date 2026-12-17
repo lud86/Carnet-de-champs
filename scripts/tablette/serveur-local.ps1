@@ -10,7 +10,7 @@ $types = @{ '.html'='text/html; charset=utf-8'; '.js'='application/javascript; c
 $listener = New-Object System.Net.HttpListener
 $listener.Prefixes.Add($prefix)
 try { $listener.Start(); Log ('serveur demarre sur ' + $prefix + ' dossier ' + $root) }
-catch { Log ('demarrage impossible : ' + $_.Exception.Message); Start-Process ($prefix + 'carnet-de-champs.html'); exit }
+catch { Log ('demarrage impossible : ' + $_.Exception.Message); Start-Process 'https://lud86.github.io/Carnet-de-champs/'; exit }
 Start-Process ($prefix + 'carnet-de-champs.html')
 while ($listener.IsListening) {
   $ctx = $null
