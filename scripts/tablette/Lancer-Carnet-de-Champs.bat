@@ -33,7 +33,8 @@ if %errorlevel%==0 (
     timeout /t 2 /nobreak >nul
 )
 
-where python >nul 2>nul
+rem attention : Windows 11 a un faux "python" (raccourci vers le Microsoft Store) -> on teste qu'il marche vraiment
+python -c "import http.server" >nul 2>nul
 if %errorlevel%==0 (
     start "Carnet de Champs - serveur (NE PAS FERMER)" /min cmd /k python -m http.server 8743
     timeout /t 2 /nobreak >nul
