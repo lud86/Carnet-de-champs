@@ -866,6 +866,29 @@ const fsApiSupported = 'showDirectoryPicker' in window;
 const GH_CONFIG_KEY = "carnet-de-champs-gh-config";
 let ghConfig = null;     // {repo: "owner/name", path: "...", token: "..."}
 let ghSha = null;        // sha du fichier distant, nécessaire pour le mettre à jour
+let ghBase = null;       // dernier état connu de GitHub (texte JSON), base de la fusion à trois
+/* Fusion à trois (base = dernier état GitHub connu, local, distant) : pour chaque champ, intervention,
+   récolte… modifié d'un seul côté, on garde ce côté-là (y compris une suppression) ; modifié des deux côtés,
+   on garde la version locale. Évite qu'un appareil (ou Carto Plaine) écrase ce que l'autre vient d'écrire. */
+function ghMerge3(base, local, remote){
+  const J = x => JSON.stringify(x === undefined ? null : x), pick = (b,l,r) => J(l) === J(b) ? r : l;
+  const byId = (b,l,r) => { const out = {}; const ks = new Set([...Object.keys(r||{}), ...Object.keys(l||{}), ...Object.keys(b||{})]);
+    ks.forEach(k => { const v = pick((b||{})[k], (l||{})[k], (r||{})[k]); if(v !== undefined && v !== null) out[k] = v; }); return out; };
+  const arr = (b,l,r) => { const m = a => { const o = {}; (a||[]).forEach(x => { if(x && x.id != null) o[x.id] = x; }); return o; };
+    const all = [b,l,r].every(a => (a||[]).every(x => x && x.id != null));
+    if(!all) return pick(b,l,r);
+    const res = byId(m(b), m(l), m(r)), seen = new Set(), out = [];
+    (r||[]).concat(l||[]).forEach(x => { if(res[x.id] && !seen.has(x.id)){ seen.add(x.id); out.push(res[x.id]); } }); return out; };
+  base = base || {}; local = local || {}; remote = remote || {};
+  const out = {}, ks = new Set([...Object.keys(remote), ...Object.keys(local), ...Object.keys(base)]);
+  ks.forEach(k => {
+    if(k === 'fields' || k === 'machineStats') out[k] = byId(base[k], local[k], remote[k]);
+    else if(k === 'removedFields') out[k] = Object.assign({}, remote[k] || {}, local[k] || {});
+    else if(Array.isArray(local[k]) || Array.isArray(remote[k])) out[k] = arr(base[k], local[k], remote[k]);
+    else { const v = pick(base[k], local[k], remote[k]); if(v !== undefined) out[k] = v; }
+  });
+  return out;
+}
 
 // encodage/décodage base64 correct pour du texte UTF-8 (accents, etc.)
 function utf8ToBase64(str){
@@ -952,7 +975,8 @@ async function ghLoadNow(silent){
     const decoded = await ghFetchContent(data);
     if(decoded){
       const loaded = JSON.parse(decoded);
-      state = normalizeState(loaded);
+      state = normalizeState(ghBase ? ghMerge3(JSON.parse(ghBase), state, loaded) : loaded);
+      ghBase = decoded;
       if(dirHandle) await refreshFieldsFromFolder(false);
       renderAll();
     }
@@ -1022,7 +1046,7 @@ async function connectGithub(){
       return;
     }
     const loaded = JSON.parse(decoded);
-    state = normalizeState(loaded);
+    state = normalizeState(loaded); ghBase = decoded;
     if(dirHandle) await refreshFieldsFromFolder(false); // refusionne les champs du dossier déjà lié
     renderAll();
     saveGhConfig(ghConfig);
@@ -1071,6 +1095,8 @@ async function ghSaveNow(retrying, allowEmpty){
       if(fresh.ok){
         const freshData = await fresh.json();
         ghSha = freshData.sha;
+        // fusion avec ce que l'autre appareil (ou Carto Plaine) a écrit, au lieu de l'écraser
+        try{ const dec = await ghFetchContent(freshData); if(dec){ state = normalizeState(ghMerge3(ghBase ? JSON.parse(ghBase) : {}, state, JSON.parse(dec))); ghBase = dec; renderAll(); } }catch(e){ console.warn('fusion GitHub', e); }
         return ghSaveNow(true, allowEmpty);
       }
     }
@@ -1079,7 +1105,7 @@ async function ghSaveNow(retrying, allowEmpty){
       throw new Error(res.status + (err.message ? " — "+err.message : ''));
     }
     const data = await res.json();
-    ghSha = data.content.sha;
+    ghSha = data.content.sha; ghBase = JSON.stringify(state);
     const statusEl = document.getElementById('ghSyncStatus');
     if(statusEl){
       statusEl.textContent = "Dernier envoi réussi : "+new Date().toLocaleTimeString('fr-FR')
@@ -1129,7 +1155,7 @@ async function tryRestoreGithub(){
       return;
     }
     const loaded = JSON.parse(decoded);
-    state = normalizeState(loaded);
+    state = normalizeState(loaded); ghBase = decoded;
     renderAll();
     updateGithubUI(true);
     startGhAutoRefresh();
@@ -1262,6 +1288,7 @@ function parseFieldKml(text, fallbackName){
 function upsertFieldFromKml(parsed, sourceLabel, origin){
   // clé stable = nom du champ (normalisé)
   const key = parsed.name.trim().toLowerCase();
+  if(state.removedFields && state.removedFields[key]) return key; // supprimé dans Carto Plaine : pas réimporté du dossier
   let existing = Object.values(state.fields).find(f=>f.name.trim().toLowerCase()===key);
   if(existing){
     existing.boundary = parsed.boundary.length ? parsed.boundary : existing.boundary;

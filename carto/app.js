@@ -300,8 +300,8 @@ async function renderCarnetHidden() {
 }
 $('carnetHidden').addEventListener('click', async e => {
   const b = e.target.closest('[data-unhide]'); if (!b) return;
-  const h = (await DB.get('meta', 'carnet-hide')) || { list: [] }; await DB.put('meta', { k: 'carnet-hide', list: (h.list || []).filter(x => x.id !== b.dataset.unhide) });
-  if (carnetCfg()) { try { await carnetEdit(data => { const fl = data.fields && data.fields[b.dataset.unhide]; if (!fl || !fl.archived) return null; fl.archived = false; return `Carto Plaine : parcelle ${fl.name} rétablie`; }); await syncCarnet(true); } catch (err) { flash('Rétablie ici, mais pas dans le Carnet : ' + err.message, 8000); } }
+  const h = (await DB.get('meta', 'carnet-hide')) || { list: [] }, hidName = ((h.list || []).find(x => x.id === b.dataset.unhide) || {}).name || ''; await DB.put('meta', { k: 'carnet-hide', list: (h.list || []).filter(x => x.id !== b.dataset.unhide) });
+  if (carnetCfg()) { try { await carnetEdit(data => { const fl = data.fields && data.fields[b.dataset.unhide], nm = String((fl && fl.name) || hidName).trim().toLowerCase(), had = data.removedFields && data.removedFields[nm]; if (had) delete data.removedFields[nm]; if (fl && fl.archived) fl.archived = false; else if (!had) return null; return `Carto Plaine : parcelle ${(fl && fl.name) || hidName} rétablie`; }); await syncCarnet(true); } catch (err) { flash('Rétablie ici, mais pas dans le Carnet : ' + err.message, 8000); } }
   if (CARNET.data) await applyCarnet(CARNET.data, true); else { const m = await DB.get('meta', 'carnet'); if (m && m.data) await applyCarnet(m.data, true); }
   await loadFields(); flash('Parcelle rétablie depuis le Carnet.');
 });
@@ -2716,6 +2716,7 @@ async function pushCarnetBoundary(carnetId, rings, ha) {
 async function pushCarnetRemove(carnetId) {
   let how = '';
   await carnetEdit(data => { const fl = data.fields && data.fields[carnetId]; if (!fl) { how = 'absente'; return null; }
+    data.removedFields = data.removedFields || {}; data.removedFields[String(fl.name).trim().toLowerCase()] = { name: fl.name, t: Date.now() }; // le Carnet ne le réimporte plus de son dossier AgOpenGPS
     if ((data.interventions || []).some(i => i.fieldId === carnetId)) { fl.archived = true; how = 'retirée (historique gardé)'; } else { delete data.fields[carnetId]; how = 'supprimée'; }
     return `Carto Plaine : parcelle ${fl.name || carnetId} ${how}`; });
   return how;
@@ -4083,7 +4084,7 @@ async function applyCarnet(data, silent) {
   let nf = 0, nh = 0;
   const hid = new Set((((await DB.get('meta', 'carnet-hide')) || {}).list || []).map(x => x.id)); // supprimées dans Carto Plaine
   // supprimées ici mais encore actives dans le Carnet (avant la version qui les retire du Carnet) : retirées maintenant
-  const still = [...hid].filter(id => data.fields && data.fields[id] && !data.fields[id].archived);
+  const still = [...hid].filter(id => data.fields && data.fields[id] && (!data.fields[id].archived || !(data.removedFields || {})[String(data.fields[id].name).trim().toLowerCase()]));
   if (still.length && carnetCfg() && !applyCarnet.cleaning) { applyCarnet.cleaning = true; (async () => { let n = 0; for (const id of still) { try { await pushCarnetRemove(id); n++; } catch (e) { console.warn('Carnet', e); } } if (n) flash(`${n} parcelle(s) supprimée(s) dans Carto Plaine retirée(s) aussi du Carnet de Champs.`, 8000); applyCarnet.cleaning = false; })(); }
   const fl = Object.values(data.fields || {}).filter(f => !f.archived && !hid.has(f.id) && f.boundary && f.boundary.length && f.boundary[0].length > 2);
   for (const [i, f] of fl.entries()) {
