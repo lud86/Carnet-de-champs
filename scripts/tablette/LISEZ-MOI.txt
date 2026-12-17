@@ -1,0 +1,24 @@
+CARNET DE CHAMPS - TABLETTE
+===========================
+
+Mettre TOUT le contenu de ce dossier dans le dossier de la tablette ou se trouve
+deja carnet-de-champs.html (remplacer les fichiers existants).
+Les donnees (carnet-donnees.json) et la liaison GitHub ne sont pas touchees.
+
+Lancer l'appli : double-clic sur Lancer-Carnet-de-Champs.bat
+  - si la tablette est connectee, il telecharge d'abord la derniere version
+    du Carnet (l'ancienne est gardee : carnet-de-champs.html.ancien) ;
+  - il demarre le serveur local et ouvre http://localhost:8743/carnet-de-champs.html
+
+Demarrage automatique avec Windows (facultatif, une seule fois) :
+  Windows + R, taper shell:startup, Entree, puis y mettre un RACCOURCI
+  de Demarrage-Automatique.vbs (clic droit > Creer un raccourci).
+
+Contenu :
+  carnet-de-champs.html   l'appli
+  index.html              meme appli (adresse courte)
+  Lancer-Carnet-de-Champs.bat   lanceur (mise a jour + serveur)
+  serveur-local.ps1       serveur utilise si Python n'est pas installe
+  Demarrage-Automatique.vbs     lancement discret au demarrage de Windows
+  carto\index.html        renvoie vers Carto Plaine en ligne
+  sw.js, manifest.json, icones  pour l'installation comme application
