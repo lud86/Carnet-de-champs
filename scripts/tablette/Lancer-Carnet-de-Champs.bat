@@ -20,11 +20,17 @@ rem anciennes copies : le lien Carto Plaine pointait vers localhost/carto -> pag
 if not exist "carto" mkdir "carto" >nul 2>nul
 > "carto\index.html" echo ^<!DOCTYPE html^>^<meta charset="utf-8"^>^<script^>location.replace("https://lud86.github.io/Carnet-de-champs/carto/"+location.hash)^</script^>^<a href="https://lud86.github.io/Carnet-de-champs/carto/"^>Carto Plaine^</a^>
 
-rem serveur deja lance ? on ouvre seulement l'appli
+rem serveur deja lance ? s'il sert bien CE dossier on ouvre seulement l'appli,
+rem sinon (ancien serveur lance depuis un autre dossier) on l'arrete et on relance
 netstat -ano | findstr /r /c:":8743 .*LISTENING" >nul 2>nul
 if %errorlevel%==0 (
-    start "" http://localhost:8743/carnet-de-champs.html
-    goto :eof
+    curl -fs --max-time 5 -o nul "http://localhost:8743/carto/index.html" >nul 2>nul
+    if not errorlevel 1 (
+        start "" http://localhost:8743/carnet-de-champs.html
+        goto :eof
+    )
+    for /f "tokens=5" %%p in ('netstat -ano ^| findstr /r /c:":8743 .*LISTENING"') do taskkill /pid %%p /f >nul 2>nul
+    timeout /t 2 /nobreak >nul
 )
 
 where python >nul 2>nul
