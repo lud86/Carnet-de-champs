@@ -145,6 +145,7 @@ th{font-weight:600;color:var(--mute)}
       <div style="flex:0 0 auto"><label for="grL" style="margin-top:0">Longueur d'un carré (m)</label><input type="number" id="grL" value="50" min="1" max="2000" step="1" style="width:90px"></div>
       <div style="flex:0 0 auto"><label for="grGap" style="margin-top:0">Allée entre carrés (m)</label><input type="number" id="grGap" value="0" min="0" max="200" step="1" style="width:80px"></div>
       <div style="flex:1 1 200px"><label for="grAxis" style="margin-top:0">Orientation</label><select id="grAxis"></select></div>
+      <div style="flex:1 1 240px"><label for="grRot" style="margin-top:0">Rotation (° depuis le nord)</label><div style="display:flex;gap:6px;align-items:center"><button class="btn small ghost" id="grRotL" aria-label="Tourner de 1° à gauche">−1°</button><input type="range" id="grRot" min="0" max="179" step="1" value="90" style="flex:1"><button class="btn small ghost" id="grRotR" aria-label="Tourner de 1° à droite">+1°</button><input type="number" id="grRotN" min="0" max="179" step="1" value="90" style="width:70px"></div></div>
       <div style="flex:0 0 auto"><label for="grType" style="margin-top:0">Ce que l'on teste</label><select id="grType"><option value="N">Engrais azoté (kg N/ha)</option><option value="SK">Engrais ou produit (kg/ha)</option><option value="SG">Densité de semis (grains/ha)</option><option value="X">Autre…</option></select></div>
       <div style="flex:0 0 auto" id="grUnitW" hidden><label for="grUnit" style="margin-top:0">Unité</label><input type="text" id="grUnit" placeholder="L/ha" style="width:90px"></div>
     </div>
@@ -413,7 +414,7 @@ th{font-weight:600;color:var(--mute)}
           </div>
           <div class="scroll" id="sampleList"></div>
         </div>
-        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-17-2</p>
+        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-17-3</p>
       </div>
     </section>
 
@@ -606,7 +607,7 @@ th{font-weight:600;color:var(--mute)}
 <script src="lib/proj4.js"></script>
 <script src="lib/shp.min.js"></script>
 <script src="lib/jszip.min.js"></script>
-<script src="core.js?v=2026-12-17-2"></script>
-<script src="app.js?v=2026-12-17-2"></script>
+<script src="core.js?v=2026-12-17-3"></script>
+<script src="app.js?v=2026-12-17-3"></script>
 </body>
 </html>

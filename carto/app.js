@@ -3019,6 +3019,12 @@ function cmpMap(el) {
     m.getSource('aog').setData({ type: 'FeatureCollection', features: aogFeatures(S.fields.find(f => f.id === S.field.id) || S.field, CMP.aogEd ? 'edit' : true) });
     m.addSource('grid', { type: 'geojson', data: EMPTY });
     m.addLayer({ id: 'grid-fill', type: 'fill', source: 'grid', paint: { 'fill-color': ['get', 'col'], 'fill-opacity': 0.55 } });
+    // grille d'essai : la faire glisser pour la déplacer (souris ou doigt), dans l'écran Tracés
+    const gStart = e => { if (!CMP.grid || CMP.mode !== 'tools' || CMP.gridPlacing || CMP.drawing || CMP.aogAdd) return; if (e.points && e.points.length > 1) return; e.preventDefault(); CMP.gridDrag = { m, ll0: e.lngLat, c0: CMP.grid.center.slice() }; m.dragPan.disable(); m.getCanvas().style.cursor = 'grabbing'; };
+    const gMove = e => { const d = CMP.gridDrag; if (!d || d.m !== m) return; CMP.grid = gridBuild([d.c0[0] + e.lngLat.lng - d.ll0.lng, d.c0[1] + e.lngLat.lat - d.ll0.lat], CMP.grid.ang, CMP.grid); gridShow(); d.moved = true; };
+    const gEnd = () => { const d = CMP.gridDrag; if (!d || d.m !== m) return; CMP.gridDrag = null; m.dragPan.enable(); m.getCanvas().style.cursor = ''; if (d.moved) CMP.gridDragT = Date.now(); };
+    m.on('mousedown', 'grid-fill', gStart); m.on('touchstart', 'grid-fill', gStart); m.on('mousemove', gMove); m.on('touchmove', gMove); m.on('mouseup', gEnd); m.on('touchend', gEnd);
+    m.on('mouseenter', 'grid-fill', () => { if (CMP.mode === 'tools' && !CMP.gridDrag) m.getCanvas().style.cursor = 'move'; }); m.on('mouseleave', 'grid-fill', () => { if (!CMP.gridDrag) m.getCanvas().style.cursor = ''; });
     m.addLayer({ id: 'grid-line', type: 'line', source: 'grid', paint: { 'line-color': ['case', ['==', ['get', 'sel'], 1], '#facc15', '#111827'], 'line-width': ['case', ['==', ['get', 'sel'], 1], 4, 1.5] } });
     if (CMP.grid) gridShow();
     m.addSource('pt', { type: 'geojson', data: EMPTY });
@@ -3032,6 +3038,7 @@ function cmpMap(el) {
     if (CMP.aogAdd) { aogAddPt(e.lngLat); return; }
     if (CMP.aogEd && m.getLayer('aog-line')) { const f = m.queryRenderedFeatures([[e.point.x - 6, e.point.y - 6], [e.point.x + 6, e.point.y + 6]], { layers: ['aog-line'] }).find(x => x.properties.gi !== undefined && x.properties.gi !== null); if (f) { aogSelect(+f.properties.gi); return; } }
     if (CMP.drawing) { CMP.zone.push([e.lngLat.lng, e.lngLat.lat]); cmpZoneShow(); return; }
+    if (CMP.gridDragT && Date.now() - CMP.gridDragT < 400) return; // fin d'un glisser
     if (CMP.grid && CMP.mode === 'tools' && m.getLayer('grid-fill')) { const f = m.queryRenderedFeatures(e.point, { layers: ['grid-fill'] })[0]; if (f) { gridPick(f.properties.i); return; } }
     cmpProbe(e.lngLat); });
   m.on('dblclick', e => { if (CMP.drawing) { e.preventDefault(); cmpZoneEnd(); } });
@@ -3794,6 +3801,13 @@ function gridTable() {
   for (let r = 0; r < G.rows; r++) body += `<tr>${G.cells.filter(c => c.r === r).map(c => { const i = G.cells.indexOf(c); return `<td class="grc${i === CMP.gridSel ? ' on' : ''}" data-gi="${i}"><b>${c.name}</b><input type="number" inputmode="decimal" data-gv="${i}" value="${Number.isFinite(c.value) ? c.value : ''}" placeholder="${esc(u)}" aria-label="Valeur ${c.name}"><input type="text" data-gn="${i}" value="${esc(c.note || '')}" placeholder="note (produit, variété…)" aria-label="Note ${c.name}"></td>`; }).join('')}</tr>`;
   $('grRes').innerHTML = `<p class="hint" style="margin:4px 0">${G.rows * G.cols} carrés de ${fmt(G.w, 0)} × ${fmt(G.l, 0)} m (${fmt(ha, 2)} ha chacun, ${fmt(ha * G.rows * G.cols, 2)} ha en tout). ${GRID_T[G.type].label} en <b>${esc(u)}</b> : saisissez la valeur de chaque carré. Touchez un carré sur la carte pour le retrouver ici.</p><div class="scroll"><table class="grtab">${body}</table></div>`;
 }
+// orientation libre : azimut de la longueur des carrés, en degrés depuis le nord (0 à 179)
+const gridAz = ang => Math.round(((90 - ang * 180 / Math.PI) % 180 + 180) % 180);
+function gridRotSync() { if (!CMP.grid) return; const a = gridAz(CMP.grid.ang); $('grRot').value = a; $('grRotN').value = a; }
+function gridSetAz(az) { if (!CMP.grid) return; az = ((Math.round(+az) % 180) + 180) % 180; CMP.grid = gridBuild(CMP.grid.center, (90 - az) * Math.PI / 180, CMP.grid); gridShow(); gridRotSync(); }
+$('grRot').oninput = () => gridSetAz($('grRot').value);
+$('grRotN').onchange = () => gridSetAz($('grRotN').value);
+$('grRotL').onclick = () => gridSetAz(+$('grRot').value - 1); $('grRotR').onclick = () => gridSetAz(+$('grRot').value + 1);
 function gridRedraw() { if (!CMP.grid) return; CMP.grid = gridBuild(CMP.grid.center, CMP.grid.ang, CMP.grid); gridShow(); gridTable(); }
 $('cmpGridBtn').onclick = () => {
   $('cmpGridBox').hidden = !$('cmpGridBox').hidden;
@@ -3804,11 +3818,11 @@ $('cmpGridBtn').onclick = () => {
 $('grPlace').onclick = () => { CMP.gridPlacing = true; $('cmpRead').textContent = 'Touchez la carte à l\'endroit du centre de la grille.'; };
 function gridPlaceAt(ll) {
   CMP.gridPlacing = false; const ax = (CMP.gridAxes || gridAxes())[+$('grAxis').value || 0];
-  CMP.grid = gridBuild([ll.lng, ll.lat], ax ? ax.ang : 0, CMP.grid); gridShow(); gridTable();
-  $('cmpRead').textContent = 'Grille placée. Touchez « Placer » pour la déplacer.';
+  CMP.grid = gridBuild([ll.lng, ll.lat], CMP.grid ? CMP.grid.ang : ax ? ax.ang : 0, CMP.grid); gridShow(); gridTable(); gridRotSync();
+  $('cmpRead').textContent = 'Grille placée : faites-la glisser pour la déplacer, tournez-la avec « Rotation ».';
 }
 ['grRows', 'grCols', 'grW', 'grL', 'grGap'].forEach(id => $(id).onchange = gridRedraw);
-$('grAxis').onchange = () => { if (!CMP.grid) return; const ax = CMP.gridAxes[+$('grAxis').value]; CMP.grid.ang = ax.ang; gridRedraw(); };
+$('grAxis').onchange = () => { if (!CMP.grid) return; const ax = CMP.gridAxes[+$('grAxis').value]; CMP.grid.ang = ax.ang; gridRedraw(); gridRotSync(); };
 $('grType').onchange = () => { $('grUnitW').hidden = $('grType').value !== 'X'; if (CMP.grid) { CMP.grid.type = $('grType').value; gridTable(); } };
 $('grUnit').onchange = () => { if (CMP.grid) { CMP.grid.unit = $('grUnit').value.trim(); gridTable(); } };
 $('grRes').addEventListener('input', e => {
@@ -3853,7 +3867,7 @@ $('grOff').onclick = () => { CMP.grid = null; CMP.gridPlacing = false; CMP.gridS
 function gridOpen(t) {
   CMP.grid = JSON.parse(JSON.stringify(t)); CMP.gridSel = -1;
   ['grRows', 'grCols', 'grW', 'grL', 'grGap', 'grType', 'grUnit'].forEach((id, i) => { $(id).value = [t.rows, t.cols, t.w, t.l, t.gap, t.type, t.unit || ''][i]; });
-  $('grUnitW').hidden = t.type !== 'X'; gridShow();
+  $('grUnitW').hidden = t.type !== 'X'; gridShow(); gridRotSync();
   if (CMP.mode === 'tools') { $('cmpGridBox').hidden = false; gridFillAxes(); gridTable(); $('cmpZone').hidden = true; return; }
   const g = S.g, layer = side => CMP.layers.find(x => x.id === $(side ? 'cmpSelB' : 'cmpSelA').value);
   const mean = (l, ring) => { if (!l || l.defs) return '–'; const v = ringMean(l.grid, ring); return Number.isFinite(v) ? fmt(v, l.d) : '–'; };
