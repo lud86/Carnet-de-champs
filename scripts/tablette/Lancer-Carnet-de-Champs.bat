@@ -18,7 +18,7 @@ if exist "carnet-de-champs.html.nouveau" (
 
 rem anciennes copies : le lien Carto Plaine pointait vers localhost/carto -> page qui renvoie vers la version en ligne
 if not exist "carto" mkdir "carto" >nul 2>nul
-if not exist "carto\index.html" > "carto\index.html" echo ^<!DOCTYPE html^>^<meta charset="utf-8"^>^<meta http-equiv="refresh" content="0;url=https://lud86.github.io/Carnet-de-champs/carto/"^>^<a href="https://lud86.github.io/Carnet-de-champs/carto/"^>Carto Plaine^</a^>
+> "carto\index.html" echo ^<!DOCTYPE html^>^<meta charset="utf-8"^>^<script^>location.replace("https://lud86.github.io/Carnet-de-champs/carto/"+location.hash)^</script^>^<a href="https://lud86.github.io/Carnet-de-champs/carto/"^>Carto Plaine^</a^>
 
 rem serveur deja lance ? on ouvre seulement l'appli
 netstat -ano | findstr /r /c:":8743 .*LISTENING" >nul 2>nul
