@@ -313,6 +313,8 @@ $('fieldList').onclick = async e => {
 $('fieldSel').onchange = () => $('fieldSel').value ? selectField($('fieldSel').value) : null;
 
 async function deleteField(id) {
+  // suppression demandée ici : le champ AgOpenGPS correspondant sera retiré aussi (sur l'appareil où le dossier est relié)
+  { const f = S.fields.find(x => x.id === id); if (f && (f.aogOrigin || /^AgOpenGPS/.test(f.source || '') || (typeof aogDirHas === 'function' && aogDirHas(f)))) await DB.put('meta', { k: 'aogdel|' + id, fieldId: id, folder: aogFolderName(f), name: f.name, t: Date.now() }); }
   for (const s of await DB.byField('scenes', id)) await DB.del('scenes', s.key);
   for (const y of await DB.byField('yields', id)) await DB.del('yields', y.id);
   for (const b of await DB.byField('bio', id)) await DB.del('bio', b.key);
@@ -2815,7 +2817,23 @@ async function aogAuto() {
   try {
     if (!AOGD.names.length) await aogDirList();
     aogAuto.busy = false; await aogPull(); aogAuto.busy = true;
-    const sig = aogSigs(), done = [];
+    const sig = aogSigs(), done = [], has = n => AOGD.names.some(x => x.toLowerCase() === String(n).toLowerCase());
+    // parcelles renommées ici : le dossier AgOpenGPS prend le nouveau nom
+    for (const f of S.fields.slice()) {
+      if (!f.aogName || f.aogName === f.name) continue;
+      const to = String(f.name).replace(/[\\/:*?"<>|]+/g, '_').trim();
+      if (has(f.aogName) && !has(to)) { await aogRenameDir(AOGD.names.find(x => x.toLowerCase() === f.aogName.toLowerCase()), to); done.push(`${f.aogName} → ${to}`); }
+      if (has(f.aogName) && has(to)) continue; // les deux existent : on ne touche à rien
+      const nf = Object.assign({}, f); delete nf.aogName; await aogSaveField(nf, true); await aogDirList();
+    }
+    // parcelles supprimées ici (bouton ✕) : le champ AgOpenGPS est retiré (copie gardée)
+    for (const d of (await DB.all('meta')).filter(x => /^aogdel\|/.test(x.k))) {
+      if (!S.fields.some(f => f.id === d.fieldId) && d.folder && has(d.folder)) { await aogRemoveDir(AOGD.names.find(x => x.toLowerCase() === d.folder.toLowerCase())); done.push(`${d.folder} supprimé`); await aogDirList(); }
+      await DB.del('meta', d.k);
+    }
+    // parcelles créées ici (« Nouvelle parcelle ») : créées dans AgOpenGPS
+    for (const f of S.fields.slice()) if (f.aogNew) { if (!aogDirHas(f)) { await aogSend(f, true); done.push(`${f.name} créé`); } const nf = Object.assign({}, S.fields.find(x => x.id === f.id) || f); delete nf.aogNew; await aogSaveField(nf, true); }
+    if (done.length) await aogDirList();
     for (const f of S.fields) {
       if (!aogDirHas(f)) continue;
       if (!sig[f.id]) { aogSigSet(f); continue; }
@@ -2870,12 +2888,21 @@ async function aogPull() {
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') setTimeout(aogPull, 1500); });
 setInterval(() => { if (document.visibilityState === 'visible') aogPull(); }, 60000);
+async function aogCopyDir(from, to) { for await (const [k, e] of from.entries()) { if (e.kind === 'file') { const w = await (await to.getFileHandle(k, { create: true })).createWritable(); await w.write(await (await e.getFile()).arrayBuffer()); await w.close(); } else await aogCopyDir(e, await to.getDirectoryHandle(k, { create: true })); } }
+async function aogRemoveDir(n, tag) { // copie dans _supprimes_carto puis retrait
+  const src = await AOGD.h.getDirectoryHandle(n), bin = await (await AOGD.h.getDirectoryHandle('_supprimes_carto', { create: true })).getDirectoryHandle(`${n}_${tag || 'supprime'}_${new Date().toISOString().slice(0, 10)}`, { create: true });
+  await aogCopyDir(src, bin); await AOGD.h.removeEntry(n, { recursive: true });
+}
+async function aogRenameDir(from, to) { // le navigateur ne sait pas renommer un dossier : copie sous le nouveau nom, nom mis à jour dans Field.txt, ancien retiré (copie gardée)
+  const src = await AOGD.h.getDirectoryHandle(from), dst = await AOGD.h.getDirectoryHandle(to, { create: true });
+  await aogCopyDir(src, dst);
+  try { const fh = await dst.getFileHandle('Field.txt'), L = (await (await fh.getFile()).text()).split(/\r?\n/), i = L.findIndex(x => /^\$FieldDir/i.test(x.trim())); if (i >= 0 && i + 1 < L.length) { L[i + 1] = to; const w = await fh.createWritable(); await w.write(L.join('\r\n')); await w.close(); } } catch (e) {}
+  await aogRemoveDir(from, 'ancien_nom');
+}
 async function aogDelete(n) {
   if (!confirm(`Supprimer le champ « ${n} » d'AgOpenGPS ?\\n\\nUne copie est gardée dans le dossier « _supprimes_carto » de Fields.`)) return;
   if (!await aogPerm(true)) return flash('Accès au dossier Fields refusé.');
-  const src = await AOGD.h.getDirectoryHandle(n), bin = await (await AOGD.h.getDirectoryHandle('_supprimes_carto', { create: true })).getDirectoryHandle(n + '_' + new Date().toISOString().slice(0, 10), { create: true });
-  const copy = async (from, to) => { for await (const [k, e] of from.entries()) { if (e.kind === 'file') { const w = await (await to.getFileHandle(k, { create: true })).createWritable(); await w.write(await (await e.getFile()).arrayBuffer()); await w.close(); } else await copy(e, await to.getDirectoryHandle(k, { create: true })); } };
-  await copy(src, bin); await AOGD.h.removeEntry(n, { recursive: true });
+  await aogRemoveDir(n);
   await aogDirList(); flash(`« ${n} » supprimé d'AgOpenGPS (copie dans « _supprimes_carto »). La parcelle reste dans Carto Plaine.`, 8000);
 }
 $('aogDirPick').onclick = async () => {
@@ -3685,7 +3712,7 @@ $('cmpNewField').onclick = async () => {
   if (CMP.zone.length < 3) return;
   const name = prompt('Nom de la nouvelle parcelle', ''); if (!name || !name.trim()) return;
   if (S.fields.some(f => f.name.toLowerCase() === name.trim().toLowerCase())) return flash('Une parcelle porte déjà ce nom.');
-  const id = await saveField(name.trim(), [C.closeRing(CMP.zone.slice())], 'Dessinée'); await loadFields(); aogDirList();
+  const id = await saveField(name.trim(), [C.closeRing(CMP.zone.slice())], 'Dessinée', undefined, { aogNew: true }); await loadFields(); aogDirList();
   flash(`Parcelle « ${name.trim()} » créée. Sur sa fiche : « ${AOGD.h ? 'Créer dans AgOpenGPS' : 'Télécharger pour AgOpenGPS'} ».`, 8000);
   $('cmpClose').click(); await selectField(id); openTab('parcelles');
 };
