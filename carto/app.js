@@ -2784,7 +2784,9 @@ async function aogSend(f, quiet) {
     return flash(`« ${name}.zip » prêt : décompressez-le dans le dossier Fields d'AgOpenGPS (si le champ existe déjà, gardez une copie de l'ancien dossier).`, 9000);
   }
   if (quiet ? (await AOGD.h.queryPermission({ mode: 'readwrite' })) !== 'granted' : !await aogPerm(true)) { if (!quiet) flash('Accès au dossier Fields refusé.'); return false; }
-  const exists = aogDirHas(f), dh = await AOGD.h.getDirectoryHandle(name, { create: true });
+  const exists = aogDirHas(f);
+  if (quiet && !exists && !f.aogNew) return false; // en automatique, on ne crée un dossier que pour une parcelle nouvelle
+  const dh = await AOGD.h.getDirectoryHandle(name, { create: true });
   const write = async (dir, k, v) => { const w = await (await dir.getFileHandle(k, { create: true })).createWritable(); await w.write(v); await w.close(); };
   if (exists) {
     let bak = null;
@@ -2816,14 +2818,18 @@ async function aogAuto() {
   aogAuto.busy = true;
   try {
     if (!AOGD.names.length) await aogDirList();
-    aogAuto.busy = false; await aogPull(); aogAuto.busy = true;
+    await aogPull(true); // dans le même verrou : pas deux passages en même temps
     const sig = aogSigs(), done = [], has = n => AOGD.names.some(x => x.toLowerCase() === String(n).toLowerCase());
     // parcelles renommées ici : le dossier AgOpenGPS prend le nouveau nom
     for (const f of S.fields.slice()) {
       if (!f.aogName || f.aogName === f.name) continue;
       const to = String(f.name).replace(/[\\/:*?"<>|]+/g, '_').trim();
-      if (has(f.aogName) && !has(to)) { await aogRenameDir(AOGD.names.find(x => x.toLowerCase() === f.aogName.toLowerCase()), to); done.push(`${f.aogName} → ${to}`); }
-      if (has(f.aogName) && has(to)) continue; // les deux existent : on ne touche à rien
+      const real = n => AOGD.names.find(x => x.toLowerCase() === String(n).toLowerCase());
+      if (has(f.aogName) && !has(to)) { await aogRenameDir(real(f.aogName), to); done.push(`${f.aogName} → ${to}`); }
+      else if (has(f.aogName) && has(to)) { // renommage déjà fait (ancien dossier resté ou recréé) : on retire l'ancien s'il s'agit bien du même champ
+        if (!await aogSameField(real(f.aogName), real(to))) continue; // nom déjà pris par un autre champ : on ne touche à rien
+        await aogRemoveDir(real(f.aogName), 'doublon'); done.push(`${f.aogName} (ancien dossier retiré)`);
+      }
       const nf = Object.assign({}, f); delete nf.aogName; await aogSaveField(nf, true); await aogDirList();
     }
     // parcelles supprimées ici (bouton ✕) : le champ AgOpenGPS est retiré (copie gardée)
@@ -2859,8 +2865,8 @@ $('aogAuto').onchange = async () => {
 const aogMts = () => { try { return JSON.parse(localStorage.getItem('cp-aog-mt') || '{}'); } catch (e) { return {}; } };
 async function aogFileMt(dh, k) { try { return (await (await dh.getFileHandle(k)).getFile()).lastModified; } catch (e) { return 0; } }
 async function aogMtRemember(f, dh) { const m = aogMts(); m[f.id] = { t: await aogFileMt(dh, 'TrackLines.txt'), h: await aogFileMt(dh, 'Headland.txt') }; try { localStorage.setItem('cp-aog-mt', JSON.stringify(m)); } catch (e) {} }
-async function aogPull() {
-  if (!AOGD.h || aogPull.busy || (aogAuto && aogAuto.busy)) return;
+async function aogPull(inAuto) {
+  if (!AOGD.h || aogPull.busy || (!inAuto && aogAuto.busy)) return;
   if (await AOGD.h.queryPermission({ mode: 'read' }) !== 'granted') return;
   aogPull.busy = true; const got = [];
   try {
@@ -2892,6 +2898,10 @@ async function aogCopyDir(from, to) { for await (const [k, e] of from.entries())
 async function aogRemoveDir(n, tag) { // copie dans _supprimes_carto puis retrait
   const src = await AOGD.h.getDirectoryHandle(n), bin = await (await AOGD.h.getDirectoryHandle('_supprimes_carto', { create: true })).getDirectoryHandle(`${n}_${tag || 'supprime'}_${new Date().toISOString().slice(0, 10)}`, { create: true });
   await aogCopyDir(src, bin); await AOGD.h.removeEntry(n, { recursive: true });
+}
+async function aogSameField(a, b) { // même origine (StartFix) dans les deux Field.txt ; dossier sans Field.txt = reste d'un renommage
+  const fix = async n => { try { const t = await (await (await (await AOGD.h.getDirectoryHandle(n)).getFileHandle('Field.txt')).getFile()).text(), L = t.split(/\r?\n/), i = L.findIndex(x => /^StartFix/i.test(x.trim())); return i >= 0 ? (L[i + 1] || '').trim() : ''; } catch (e) { return null; } };
+  const fa = await fix(a), fb = await fix(b); return fa === null || (fa !== '' && fa === fb);
 }
 async function aogRenameDir(from, to) { // le navigateur ne sait pas renommer un dossier : copie sous le nouveau nom, nom mis à jour dans Field.txt, ancien retiré (copie gardée)
   const src = await AOGD.h.getDirectoryHandle(from), dst = await AOGD.h.getDirectoryHandle(to, { create: true });
