@@ -3833,6 +3833,23 @@ if('serviceWorker' in navigator){
 }
 
 document.getElementById('currentOrigin').textContent = location.origin === 'null' ? 'file:// (page ouverte directement)' : location.origin;
+/* copie locale de la tablette (localhost) : on compare avec la version en ligne ; si elle a changé, bandeau
+   « relancez le lanceur » (Lancer-Carnet-de-Champs.bat télécharge la nouvelle version à chaque lancement) */
+async function checkLocalUpdate(){
+  if(!/^(localhost|127\.0\.0\.1)$/.test(location.hostname) || !navigator.onLine) return;
+  try{
+    const [own, online] = await Promise.all([
+      fetch(location.pathname + '?t=' + Date.now(), {cache:'no-store'}).then(r => r.ok ? r.text() : ''),
+      fetch('https://lud86.github.io/Carnet-de-champs/carnet-de-champs.html?t=' + Date.now(), {cache:'no-store'}).then(r => r.ok ? r.text() : '')
+    ]);
+    if(!own || !online || own === online || !/Carnet de Champs/.test(online)) return;
+    let b = document.getElementById('updBanner');
+    if(!b){ b = document.createElement('div'); b.id = 'updBanner'; b.style.cssText = 'position:fixed;left:12px;right:12px;bottom:12px;z-index:9999;background:#14532d;color:#fff;padding:12px 14px;border-radius:10px;box-shadow:0 4px 18px rgba(0,0,0,.35);font-size:15px';
+      b.innerHTML = "<b>Nouvelle version du Carnet disponible.</b> Fermez l'appli puis relancez-la avec <b>Lancer-Carnet-de-Champs.bat</b> : elle se met à jour toute seule. <button style=\"margin-left:8px\" onclick=\"this.parentNode.remove()\">OK</button>";
+      document.body.appendChild(b); }
+  }catch(e){}
+}
+setTimeout(checkLocalUpdate, 5000); setInterval(checkLocalUpdate, 30*60*1000);
 if(location.protocol === 'file:'){
   const warn = document.getElementById('fsApiWarning');
   warn.style.display = 'block';
