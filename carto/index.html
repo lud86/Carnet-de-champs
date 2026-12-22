@@ -350,6 +350,15 @@ th{font-weight:600;color:var(--mute)}
           <div id="bioTalRes"></div>
         </div>
         <div id="bioSum"></div>
+        <div id="bioTrack">
+          <h2>Suivi de la biomasse</h2>
+          <p class="hint">Chaque nouvelle image Sentinel-2 lisible (parcelle dégagée à 90 % au moins, sans voile) est ajoutée toute seule quand vous ouvrez la parcelle dans cet onglet. Campagne choisie ci-dessus.</p>
+          <div id="trkRes"></div>
+          <div class="actions-row" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">
+            <button class="btn small ghost" id="btnTrk">Chercher les nouvelles images</button>
+            <button class="btn small ghost" id="btnTrkAll">Mettre à jour toutes les parcelles</button>
+          </div>
+        </div>
         <button class="btn ghost" id="btnBioPdf" style="margin-top:8px">Exporter le PDF parcelle par parcelle</button>
         <div id="ndBox">
         <h2>Dose d'azote au printemps</h2>
@@ -415,7 +424,7 @@ th{font-weight:600;color:var(--mute)}
           </div>
           <div class="scroll" id="sampleList"></div>
         </div>
-        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-17-6</p>
+        <p class="hint" style="opacity:.6;margin-top:24px">Carto Plaine · version 2026-12-22-1</p>
       </div>
     </section>
 
@@ -608,7 +617,7 @@ th{font-weight:600;color:var(--mute)}
 <script src="lib/proj4.js"></script>
 <script src="lib/shp.min.js"></script>
 <script src="lib/jszip.min.js"></script>
-<script src="core.js?v=2026-12-17-6"></script>
-<script src="app.js?v=2026-12-17-6"></script>
+<script src="core.js?v=2026-12-22-1"></script>
+<script src="app.js?v=2026-12-22-1"></script>
 </body>
 </html>

@@ -1298,6 +1298,122 @@ async function computeBio(it) {
   await refreshBioAll();
   status(''); renderBio(); showBio(); renderZones();
 }
+
+// ---------- Suivi de la biomasse : un point par image Sentinel-2 lisible de la campagne ----------
+// meta `biosuivi|parcelle|campagne` : { pts: [{ d, id, v, lai, ccc, ndvi, l5, l95 }], skip: [id…], chk }
+// pts = dates lisibles (≥ 90 % de la parcelle visible), skip = dates regardées mais trop couvertes (pas relues).
+// Biomasse = m × LAI (t MS/ha par point de LAI, paramètre INN), azote absorbé = k × chlorophylle du couvert.
+const TRK_VIS = 0.9;
+const trkKey = (fid, camp) => `biosuivi|${fid}|${camp}`;
+const trkWin = camp => { const t = new Date().toISOString().slice(0, 10), e = `${camp}-07-31`; return [`${camp - 1}-08-01`, t < e ? t : e]; };
+// image voilée (brume, nuage fin non détecté) : NDVI bien plus bas que les images lisibles des 20 jours autour
+function trkVeiled(p, pts) {
+  const t = Date.parse(p.d), nb = pts.filter(q => q !== p && Math.abs(Date.parse(q.d) - t) <= 20 * 864e5 && Number.isFinite(q.ndvi));
+  const top = Math.max(0, ...nb.map(q => q.ndvi));
+  return top > 0.5 && Number.isFinite(p.ndvi) && p.ndvi < 0.7 * top;
+}
+S.trkBusy = false;
+async function trackField(f, camp, quiet) {
+  const k = trkKey(f.id, camp), rec = (await DB.get('meta', k)) || { k, pts: [], skip: [] };
+  rec.pts = rec.pts || []; rec.skip = rec.skip || [];
+  const [from, to] = trkWin(camp); if (from > to) return { rec, added: 0 };
+  const bb = C.bboxOf(f.rings);
+  const items = (await stacSearch(SRC.S2, bb, null, 60, `${from}T00:00:00Z/${to}T23:59:59Z`)).filter(it => footprintContains(it, bb));
+  const best = new Map();
+  for (const it of items) { const d = it.properties.datetime.slice(0, 10); if (!best.has(d) || it.properties['eo:cloud_cover'] < best.get(d).properties['eo:cloud_cover']) best.set(d, it); }
+  const seen = new Set([...rec.pts.map(p => p.id), ...rec.skip]);
+  const todo = [...best.values()].filter(it => !seen.has(it.id)).sort((p, q) => p.properties.datetime.localeCompare(q.properties.datetime));
+  const g = f.g, m = C.gridMask(f.g, f.rings);
+  let added = 0, i = 0;
+  for (const it of todo) {
+    i++; if (!quiet) status(`Suivi biomasse ${f.name} : image ${i}/${todo.length}…`, i / todo.length);
+    let r = null; try { r = await processBio(it, g, m); } catch (e) { console.warn(e); continue; }
+    if (!r || r.valid < TRK_VIS) { rec.skip.push(it.id); continue; }
+    const dl = C.describe(r.lai), dc = C.describe(r.ccc), dn = C.describe(r.ndvi);
+    rec.pts.push({ d: it.properties.datetime.slice(0, 10), id: it.id, v: Math.round(r.valid * 100) / 100, lai: dl.mean, l5: dl.p5, l95: dl.p95, ccc: dc.n ? dc.mean : null, ndvi: dn.mean });
+    added++;
+    // enregistré au fil de l'eau : une coupure ne fait pas tout relire
+    rec.pts.sort((p, q) => p.d.localeCompare(q.d)); rec.chk = new Date().toISOString(); rec._t = Date.now();
+    await DB.put('meta', rec);
+  }
+  rec.chk = new Date().toISOString(); rec._t = Date.now();
+  await DB.put('meta', rec);
+  return { rec, added };
+}
+async function trkRun(all) {
+  if (S.trkBusy || !S.fields.length) return;
+  const camp = bioCamp(), list = all ? S.fields.slice() : S.field ? [S.field] : [];
+  if (!list.length) return;
+  S.trkBusy = true; $('btnTrk').disabled = $('btnTrkAll').disabled = true;
+  let added = 0, err = 0, n = 0;
+  try {
+    for (const f of list) {
+      n++; if (all) status(`Suivi biomasse : parcelle ${n}/${list.length} (${f.name})…`, n / list.length);
+      try { added += (await trackField(f, camp, all)).added; } catch (e) { console.warn(e); err++; }
+      try { localStorage.setItem('cp-trk-' + f.id + '-' + camp, String(Date.now())); } catch (e) {}
+      if (S.field && S.field.id === f.id) await renderTrack();
+    }
+    flash(added ? `Suivi biomasse : ${added} nouvelle${added > 1 ? 's' : ''} image${added > 1 ? 's' : ''} lisible${added > 1 ? 's' : ''}${err ? ` (${err} parcelle(s) en erreur)` : ''}.` : err ? 'Suivi biomasse : recherche d\'images impossible pour l\'instant.' : 'Suivi biomasse : pas de nouvelle image lisible.', 6000);
+  } finally { S.trkBusy = false; $('btnTrk').disabled = $('btnTrkAll').disabled = false; }
+  renderTrack();
+}
+// ouverture de la parcelle dans l'onglet Biomasse : on cherche les nouvelles images au plus toutes les 3 heures
+function trkAuto() {
+  if (!S.field || S.trkBusy || !document.querySelector('#tab-biomasse.on')) return;
+  let last = 0; try { last = +localStorage.getItem('cp-trk-' + S.field.id + '-' + bioCamp()) || 0; } catch (e) {}
+  if (Date.now() - last < 3 * 3600e3) return;
+  clearTimeout(trkAuto.t); trkAuto.t = setTimeout(() => trkRun(false), 800);
+}
+$('btnTrk').onclick = () => trkRun(false);
+$('btnTrkAll').onclick = () => { if (confirm(`Chercher les images lisibles de la campagne ${bioCamp() - 1}–${bioCamp()} pour les ${S.fields.length} parcelles ? La première fois, ça peut prendre un moment (une dizaine d'images par parcelle).`)) trkRun(true); };
+async function renderTrack() {
+  const el = $('trkRes'); if (!el || !S.field) return;
+  const fid = S.field.id, camp = bioCamp(), rec = await DB.get('meta', trkKey(fid, camp));
+  if (!S.field || S.field.id !== fid || bioCamp() !== camp) return;
+  const all = (rec && rec.pts) || [], pts = all.filter(p => !trkVeiled(p, all));
+  if (!pts.length) { el.innerHTML = `<div class="empty">${rec ? `Pas encore d'image lisible sur cette parcelle pour ${camp - 1}–${camp}.` : 'Recherche des images de la campagne…'}</div>`; return; }
+  const M = S.innPar.m, K = S.innPar.k;
+  const rows = pts.map((p, i) => { const ms = M * p.lai, qn = Number.isFinite(p.ccc) && p.ccc !== null ? K * p.ccc : NaN, prev = pts[i - 1];
+    const days = prev ? (Date.parse(p.d) - Date.parse(prev.d)) / 864e5 : 0, gr = prev && days > 0 ? (ms - M * prev.lai) / days * 1000 : NaN;
+    return { p, ms, qn, gr }; });
+  // graphique : biomasse (trait plein, échelle gauche) et azote absorbé (pointillés, échelle droite)
+  const W = 340, H = 170, L = 34, R = 34, T = 10, B = 24, t0 = Date.parse(pts[0].d), t1 = Math.max(t0 + 864e5, Date.parse(pts[pts.length - 1].d));
+  const msMax = Math.max(1, Math.ceil(Math.max(...rows.map(r => r.ms)))), qnv = rows.map(r => r.qn).filter(Number.isFinite), qnMax = qnv.length ? Math.max(20, Math.ceil(Math.max(...qnv) / 20) * 20) : 0;
+  const X = d => L + (Date.parse(d) - t0) / (t1 - t0) * (W - L - R), Y = (v, mx) => T + (1 - v / mx) * (H - T - B);
+  const line = (sel, mx) => rows.filter(r => Number.isFinite(sel(r))).map((r, i) => `${i ? 'L' : 'M'}${X(r.p.d).toFixed(1)},${Y(sel(r), mx).toFixed(1)}`).join('');
+  const months = []; for (let d = new Date(t0); d <= t1; d.setUTCMonth(d.getUTCMonth() + 1)) { const m1 = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1)); if (m1 >= t0) months.push(m1); }
+  const svg = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;max-width:520px;height:auto;display:block;margin:6px 0" role="img" aria-label="Évolution de la biomasse">
+    ${[0, 0.5, 1].map(f => `<line x1="${L}" x2="${W - R}" y1="${Y(f * msMax, msMax)}" y2="${Y(f * msMax, msMax)}" stroke="var(--line)" stroke-width="0.6"/><text x="${L - 4}" y="${Y(f * msMax, msMax) + 3}" font-size="9" text-anchor="end" fill="var(--mute)">${fmt(f * msMax, f === 0.5 && msMax % 2 ? 1 : 0)}</text>${qnMax ? `<text x="${W - R + 4}" y="${Y(f * msMax, msMax) + 3}" font-size="9" fill="var(--mute)">${fmt(f * qnMax, 0)}</text>` : ''}`).join('')}
+    ${months.map(m1 => `<text x="${X(m1.toISOString().slice(0, 10))}" y="${H - 8}" font-size="9" text-anchor="middle" fill="var(--mute)">${m1.toLocaleDateString('fr-FR', { month: 'short' }).replace('.', '')}</text>`).join('')}
+    ${qnMax ? `<path d="${line(r => r.qn, qnMax)}" fill="none" stroke="var(--wheat)" stroke-width="1.6" stroke-dasharray="4 3"/>` : ''}
+    <path d="${line(r => r.ms, msMax)}" fill="none" stroke="var(--green)" stroke-width="2"/>
+    ${rows.map(r => `<circle cx="${X(r.p.d).toFixed(1)}" cy="${Y(r.ms, msMax).toFixed(1)}" r="3.2" fill="var(--green)"/>`).join('')}
+    <text x="${L}" y="${T - 2}" font-size="9" fill="var(--green)">t MS/ha</text>${qnMax ? `<text x="${W - R}" y="${T - 2}" font-size="9" text-anchor="end" fill="var(--wheat)">kg N/ha</text>` : ''}
+  </svg>`;
+  const last = rows[rows.length - 1], nVeil = all.length - pts.length;
+  el.innerHTML = `<div class="kpi"><div><b>${fmt(last.ms, 1)}</b><span>t MS/ha au ${frDate(last.p.d)}</span></div>${Number.isFinite(last.qn) ? `<div><b>${fmt(last.qn, 0)}</b><span>kg N/ha absorbés</span></div>` : ''}${Number.isFinite(last.gr) ? `<div><b>${last.gr >= 0 ? '+' : ''}${fmt(last.gr, 0)}</b><span>kg MS/ha/jour depuis l'image d'avant</span></div>` : ''}</div>
+    ${svg}
+    <div class="scroll"><table><thead><tr><th>Image</th><th>Visible</th><th>LAI</th><th>t MS/ha</th><th>kg N/ha</th><th>Croissance (kg MS/ha/j)</th><th></th></tr></thead><tbody>${rows.slice().reverse().map(r => `<tr><td>${frDate(r.p.d)}</td><td>${Math.round(r.p.v * 100)} %</td><td>${fmt(r.p.lai, 2)}</td><td><b>${fmt(r.ms, 1)}</b></td><td>${fmt(r.qn, 0)}</td><td>${Number.isFinite(r.gr) ? (r.gr >= 0 ? '+' : '') + fmt(r.gr, 0) : '–'}</td><td><button class="linkbtn" data-trkmap="${esc(r.p.id)}">Carte</button></td></tr>`).join('')}</tbody></table></div>
+    <p class="hint">Biomasse estimée à ${fmt(M, 1)} t MS/ha par point de LAI et azote à ${fmt(K, 2)} × chlorophylle du couvert (réglables dans « Paramètres INN » en fin montaison) : utile surtout pour comparer les dates et les parcelles entre elles.${nVeil ? ` ${nVeil} image${nVeil > 1 ? 's' : ''} voilée${nVeil > 1 ? 's' : ''} écartée${nVeil > 1 ? 's' : ''}.` : ''}</p>`;
+}
+// carte de biomasse d'une date du suivi (relue sur Sentinel-2, non gardée)
+$('trkRes').addEventListener('click', async e => {
+  const id = e.target.dataset && e.target.dataset.trkmap; if (!id || !S.field) return;
+  const f = S.field;
+  try {
+    status('Lecture de l\'image…');
+    const r = await fetch(`${SRC.S2.search.replace(/\/search$/, '')}/collections/${SRC.S2.collection}/items/${encodeURIComponent(id)}`);
+    if (!r.ok) throw new Error('image introuvable');
+    const it = await r.json(), res = await processBio(it, f.g, C.gridMask(f.g, f.rings));
+    if (!res || S.field !== f) { status(''); return; }
+    const M = S.innPar.m, G = new Float32Array(res.lai.length).fill(NaN);
+    for (let k = 0; k < G.length; k++) if (Number.isFinite(res.lai[k])) G[k] = M * res.lai[k];
+    const d = C.describe(G), hi = Math.max(1, Math.ceil(d.p95)), fn = x => C.relColor(x / hi);
+    S.shown = { kind: 'bio' };
+    showGrid(G, fn, { title: `Biomasse ${frDate(it.properties.datetime)} (t MS/ha, estimée)`, fn, min: 0, max: hi, d: 1 });
+    status('');
+  } catch (err) { flash('Carte du suivi : ' + err.message, 6000); }
+});
 // suppression de la biomasse affichée (parcelle, campagne, stade)
 document.addEventListener('click', async e => {
   if (e.target.id !== 'btnBioDel') return;
@@ -1597,6 +1713,7 @@ function renderBio() {
   $('bioNoField').hidden = has; $('bioBody').hidden = !has;
   $('rgNoField').hidden = has; $('rgBody').hidden = !has;
   if (!has) return;
+  renderTrack(); trkAuto();
   const b = curBio();
   if (b && b.crop && b.crop !== bioCrop() && BCROP[b.crop]) { $('bioCrop').value = b.crop; setBioUnits(); }
   const camp = bioCamp(), stage = bioStage(), idx = b ? idxOf(b) : (stage === 'FM' ? 'lai' : $('bioIdx').value);
