@@ -1315,7 +1315,8 @@ function trkVeiled(p, pts) {
 S.trkBusy = false;
 async function trackField(f, camp, quiet) {
   const k = trkKey(f.id, camp), rec = (await DB.get('meta', k)) || { k, pts: [], skip: [] };
-  rec.pts = rec.pts || []; rec.skip = rec.skip || [];
+  // anciens points sans NDRE / CI red-edge : relus (le calage du colza peut se faire sur ces indices)
+  rec.pts = (rec.pts || []).filter(p => 'ndre' in p); rec.skip = rec.skip || [];
   const [from, to] = trkWin(camp); if (from > to) return { rec, added: 0 };
   const bb = C.bboxOf(f.rings);
   const items = (await stacSearch(SRC.S2, bb, null, 60, `${from}T00:00:00Z/${to}T23:59:59Z`)).filter(it => footprintContains(it, bb));
@@ -1329,8 +1330,8 @@ async function trackField(f, camp, quiet) {
     i++; if (!quiet) status(`Suivi biomasse ${f.name} : image ${i}/${todo.length}…`, i / todo.length);
     let r = null; try { r = await processBio(it, g, m); } catch (e) { console.warn(e); continue; }
     if (!r || r.valid < TRK_VIS) { rec.skip.push(it.id); continue; }
-    const dl = C.describe(r.lai), dc = C.describe(r.ccc), dn = C.describe(r.ndvi);
-    rec.pts.push({ d: it.properties.datetime.slice(0, 10), id: it.id, v: Math.round(r.valid * 100) / 100, lai: dl.mean, l5: dl.p5, l95: dl.p95, ccc: dc.n ? dc.mean : null, ndvi: dn.mean });
+    const dl = C.describe(r.lai), dc = C.describe(r.ccc), dn = C.describe(r.ndvi), dr = C.describe(r.ndre), dg = C.describe(r.cire);
+    rec.pts.push({ d: it.properties.datetime.slice(0, 10), id: it.id, v: Math.round(r.valid * 100) / 100, lai: dl.mean, l5: dl.p5, l95: dl.p95, ccc: dc.n ? dc.mean : null, ndvi: dn.mean, ndre: dr.n ? dr.mean : null, cire: dg.n ? dg.mean : null });
     added++;
     // enregistré au fil de l'eau : une coupure ne fait pas tout relire
     rec.pts.sort((p, q) => p.d.localeCompare(q.d)); rec.chk = new Date().toISOString(); rec._t = Date.now();
@@ -1372,29 +1373,40 @@ async function renderTrack() {
   if (!S.field || S.field.id !== fid || bioCamp() !== camp) return;
   const all = (rec && rec.pts) || [], pts = all.filter(p => !trkVeiled(p, all));
   if (!pts.length) { el.innerHTML = `<div class="empty">${rec ? `Pas encore d'image lisible sur cette parcelle pour ${camp - 1}–${camp}.` : 'Recherche des images de la campagne…'}</div>`; return; }
-  const M = S.innPar.m, K = S.innPar.k;
-  const rows = pts.map((p, i) => { const ms = M * p.lai, qn = Number.isFinite(p.ccc) && p.ccc !== null ? K * p.ccc : NaN, prev = pts[i - 1];
-    const days = prev ? (Date.parse(p.d) - Date.parse(prev.d)) / 864e5 : 0, gr = prev && days > 0 ? (ms - M * prev.lai) / days * 1000 : NaN;
-    return { p, ms, qn, gr }; });
+  const M = S.innPar.m, K = S.innPar.k, colza = bioCrop() === 'colza';
+  // colza : biomasse verte en kg/m² comme la réglette azote ; calage sur vos pesées en kg/m² vert s'il existe (entrée
+  // d'hiver jusqu'à fin décembre, sortie d'hiver ensuite), sinon matière sèche estimée par le LAI à 12 % de matière sèche ;
+  // azote absorbé = biomasse verte × 50 (entrée d'hiver) ou × 65 (sortie d'hiver), référentiel GREN
+  const cals = {}, calOf = st => st in cals ? cals[st] : (cals[st] = ['lai', 'ndvi', 'ndre', 'cire'].map(ix => bioCal(camp, st, ix, 'colza', 'mv')).find(Boolean) || null);
+  const val = p => {
+    if (!colza) return { y: M * p.lai, qn: Number.isFinite(p.ccc) && p.ccc !== null ? K * p.ccc : NaN };
+    const st = p.d.slice(5, 7) >= '08' ? 'EH' : 'SH', cal = calOf(st), x = cal && p[cal.index];
+    const y = cal && Number.isFinite(x) && x !== null ? Math.max(0, cal.a + cal.b * x) : M * p.lai * 0.1 / 0.12;
+    return { y, qn: nOf('colza', 'mv', st, y), cal: !!(cal && Number.isFinite(x)) };
+  };
+  const rows = pts.map((p, i) => { const v = val(p), prev = pts[i - 1], pv = prev && val(prev);
+    const days = prev ? (Date.parse(p.d) - Date.parse(prev.d)) / 864e5 : 0, gr = prev && days > 0 ? (v.y - pv.y) / days * 1000 : NaN;
+    return { p, ms: v.y, qn: v.qn, gr, cal: v.cal }; });
+  const UY = colza ? 'kg/m² vert' : 't MS/ha', UG = colza ? 'g/m²/jour' : 'kg MS/ha/jour', DY = colza ? 2 : 1;
   // graphique : biomasse (trait plein, échelle gauche) et azote absorbé (pointillés, échelle droite)
   const W = 340, H = 170, L = 34, R = 34, T = 10, B = 24, t0 = Date.parse(pts[0].d), t1 = Math.max(t0 + 864e5, Date.parse(pts[pts.length - 1].d));
-  const msMax = Math.max(1, Math.ceil(Math.max(...rows.map(r => r.ms)))), qnv = rows.map(r => r.qn).filter(Number.isFinite), qnMax = qnv.length ? Math.max(20, Math.ceil(Math.max(...qnv) / 20) * 20) : 0;
+  const msMax = Math.max(colza ? 0.5 : 1, colza ? Math.ceil(Math.max(...rows.map(r => r.ms)) * 2) / 2 : Math.ceil(Math.max(...rows.map(r => r.ms)))), qnv = rows.map(r => r.qn).filter(Number.isFinite), qnMax = qnv.length ? Math.max(20, Math.ceil(Math.max(...qnv) / 20) * 20) : 0;
   const X = d => L + (Date.parse(d) - t0) / (t1 - t0) * (W - L - R), Y = (v, mx) => T + (1 - v / mx) * (H - T - B);
   const line = (sel, mx) => rows.filter(r => Number.isFinite(sel(r))).map((r, i) => `${i ? 'L' : 'M'}${X(r.p.d).toFixed(1)},${Y(sel(r), mx).toFixed(1)}`).join('');
   const months = []; for (let d = new Date(t0); d <= t1; d.setUTCMonth(d.getUTCMonth() + 1)) { const m1 = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1)); if (m1 >= t0) months.push(m1); }
   const svg = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;max-width:520px;height:auto;display:block;margin:6px 0" role="img" aria-label="Évolution de la biomasse">
-    ${[0, 0.5, 1].map(f => `<line x1="${L}" x2="${W - R}" y1="${Y(f * msMax, msMax)}" y2="${Y(f * msMax, msMax)}" stroke="var(--line)" stroke-width="0.6"/><text x="${L - 4}" y="${Y(f * msMax, msMax) + 3}" font-size="9" text-anchor="end" fill="var(--mute)">${fmt(f * msMax, f === 0.5 && msMax % 2 ? 1 : 0)}</text>${qnMax ? `<text x="${W - R + 4}" y="${Y(f * msMax, msMax) + 3}" font-size="9" fill="var(--mute)">${fmt(f * qnMax, 0)}</text>` : ''}`).join('')}
+    ${[0, 0.5, 1].map(f => `<line x1="${L}" x2="${W - R}" y1="${Y(f * msMax, msMax)}" y2="${Y(f * msMax, msMax)}" stroke="var(--line)" stroke-width="0.6"/><text x="${L - 4}" y="${Y(f * msMax, msMax) + 3}" font-size="9" text-anchor="end" fill="var(--mute)">${fmt(f * msMax, colza ? (f * msMax) % 1 ? 2 : 0 : f === 0.5 && msMax % 2 ? 1 : 0)}</text>${qnMax ? `<text x="${W - R + 4}" y="${Y(f * msMax, msMax) + 3}" font-size="9" fill="var(--mute)">${fmt(f * qnMax, 0)}</text>` : ''}`).join('')}
     ${months.map(m1 => `<text x="${X(m1.toISOString().slice(0, 10))}" y="${H - 8}" font-size="9" text-anchor="middle" fill="var(--mute)">${m1.toLocaleDateString('fr-FR', { month: 'short' }).replace('.', '')}</text>`).join('')}
     ${qnMax ? `<path d="${line(r => r.qn, qnMax)}" fill="none" stroke="var(--wheat)" stroke-width="1.6" stroke-dasharray="4 3"/>` : ''}
     <path d="${line(r => r.ms, msMax)}" fill="none" stroke="var(--green)" stroke-width="2"/>
     ${rows.map(r => `<circle cx="${X(r.p.d).toFixed(1)}" cy="${Y(r.ms, msMax).toFixed(1)}" r="3.2" fill="var(--green)"/>`).join('')}
-    <text x="${L}" y="${T - 2}" font-size="9" fill="var(--green)">t MS/ha</text>${qnMax ? `<text x="${W - R}" y="${T - 2}" font-size="9" text-anchor="end" fill="var(--wheat)">kg N/ha</text>` : ''}
+    <text x="${L}" y="${T - 2}" font-size="9" fill="var(--green)">${UY}</text>${qnMax ? `<text x="${W - R}" y="${T - 2}" font-size="9" text-anchor="end" fill="var(--wheat)">kg N/ha</text>` : ''}
   </svg>`;
   const last = rows[rows.length - 1], nVeil = all.length - pts.length;
-  el.innerHTML = `<div class="kpi"><div><b>${fmt(last.ms, 1)}</b><span>t MS/ha au ${frDate(last.p.d)}</span></div>${Number.isFinite(last.qn) ? `<div><b>${fmt(last.qn, 0)}</b><span>kg N/ha absorbés</span></div>` : ''}${Number.isFinite(last.gr) ? `<div><b>${last.gr >= 0 ? '+' : ''}${fmt(last.gr, 0)}</b><span>kg MS/ha/jour depuis l'image d'avant</span></div>` : ''}</div>
+  el.innerHTML = `<div class="kpi"><div><b>${fmt(last.ms, DY)}</b><span>${UY} au ${frDate(last.p.d)}</span></div>${Number.isFinite(last.qn) ? `<div><b>${fmt(last.qn, 0)}</b><span>kg N/ha absorbés</span></div>` : ''}${Number.isFinite(last.gr) ? `<div><b>${last.gr >= 0 ? '+' : ''}${fmt(last.gr, 0)}</b><span>${UG} depuis l'image d'avant</span></div>` : ''}</div>
     ${svg}
-    <div class="scroll"><table><thead><tr><th>Image</th><th>Visible</th><th>LAI</th><th>t MS/ha</th><th>kg N/ha</th><th>Croissance (kg MS/ha/j)</th><th></th></tr></thead><tbody>${rows.slice().reverse().map(r => `<tr><td>${frDate(r.p.d)}</td><td>${Math.round(r.p.v * 100)} %</td><td>${fmt(r.p.lai, 2)}</td><td><b>${fmt(r.ms, 1)}</b></td><td>${fmt(r.qn, 0)}</td><td>${Number.isFinite(r.gr) ? (r.gr >= 0 ? '+' : '') + fmt(r.gr, 0) : '–'}</td><td><button class="linkbtn" data-trkmap="${esc(r.p.id)}">Carte</button></td></tr>`).join('')}</tbody></table></div>
-    <p class="hint">Biomasse estimée à ${fmt(M, 1)} t MS/ha par point de LAI et azote à ${fmt(K, 2)} × chlorophylle du couvert (réglables dans « Paramètres INN » en fin montaison) : utile surtout pour comparer les dates et les parcelles entre elles.${nVeil ? ` ${nVeil} image${nVeil > 1 ? 's' : ''} voilée${nVeil > 1 ? 's' : ''} écartée${nVeil > 1 ? 's' : ''}.` : ''}</p>`;
+    <div class="scroll"><table><thead><tr><th>Image</th><th>Visible</th><th>LAI</th><th>${UY}</th><th>kg N/ha</th><th>Croissance (${UG.replace('jour', 'j')})</th><th></th></tr></thead><tbody>${rows.slice().reverse().map(r => `<tr><td>${frDate(r.p.d)}</td><td>${Math.round(r.p.v * 100)} %</td><td>${fmt(r.p.lai, 2)}</td><td><b>${fmt(r.ms, DY)}</b></td><td>${fmt(r.qn, 0)}</td><td>${Number.isFinite(r.gr) ? (r.gr >= 0 ? '+' : '') + fmt(r.gr, 0) : '–'}</td><td><button class="linkbtn" data-trkmap="${esc(r.p.id)}">Carte</button></td></tr>`).join('')}</tbody></table></div>
+    <p class="hint">${colza ? (rows.some(r => r.cal) ? `Biomasse verte calée sur vos pesées de colza (kg/m² vert)${rows.some(r => !r.cal) ? ', estimée par le LAI pour les dates sans calage' : ''} ; azote absorbé = kg/m² × 50 en entrée d'hiver, × 65 en sortie d'hiver (référentiel GREN).` : `Biomasse verte estimée sans pesée (${fmt(M, 1)} t MS/ha par point de LAI, 12 % de matière sèche) ; azote absorbé = kg/m² × 50 en entrée d'hiver, × 65 en sortie d'hiver (référentiel GREN). Vos pesées de colza en kg/m² vert (onglet Réglages) la rendent juste.`) : `Biomasse estimée à ${fmt(M, 1)} t MS/ha par point de LAI et azote à ${fmt(K, 2)} × chlorophylle du couvert (réglables dans « Paramètres INN » en fin montaison) : utile surtout pour comparer les dates et les parcelles entre elles.`}${nVeil ? ` ${nVeil} image${nVeil > 1 ? 's' : ''} voilée${nVeil > 1 ? 's' : ''} écartée${nVeil > 1 ? 's' : ''}.` : ''}</p>`;
 }
 // carte de biomasse d'une date du suivi (relue sur Sentinel-2, non gardée)
 $('trkRes').addEventListener('click', async e => {
@@ -1406,11 +1418,16 @@ $('trkRes').addEventListener('click', async e => {
     if (!r.ok) throw new Error('image introuvable');
     const it = await r.json(), res = await processBio(it, f.g, C.gridMask(f.g, f.rings));
     if (!res || S.field !== f) { status(''); return; }
-    const M = S.innPar.m, G = new Float32Array(res.lai.length).fill(NaN);
-    for (let k = 0; k < G.length; k++) if (Number.isFinite(res.lai[k])) G[k] = M * res.lai[k];
-    const d = C.describe(G), hi = Math.max(1, Math.ceil(d.p95)), fn = x => C.relColor(x / hi);
+    const M = S.innPar.m, G = new Float32Array(res.lai.length).fill(NaN), colza = bioCrop() === 'colza';
+    const st = it.properties.datetime.slice(5, 7) >= '08' ? 'EH' : 'SH';
+    const cal = colza ? ['lai', 'ndvi', 'ndre', 'cire'].map(ix => bioCal(bioCamp(), st, ix, 'colza', 'mv')).find(Boolean) : null;
+    for (let k = 0; k < G.length; k++) {
+      if (cal) { const x = res[cal.index] && res[cal.index][k]; if (Number.isFinite(x)) G[k] = Math.max(0, cal.a + cal.b * x); }
+      else if (Number.isFinite(res.lai[k])) G[k] = colza ? M * res.lai[k] * 0.1 / 0.12 : M * res.lai[k];
+    }
+    const d = C.describe(G), hi = colza ? Math.max(0.5, Math.ceil(d.p95 * 2) / 2) : Math.max(1, Math.ceil(d.p95)), fn = x => C.relColor(x / hi);
     S.shown = { kind: 'bio' };
-    showGrid(G, fn, { title: `Biomasse ${frDate(it.properties.datetime)} (t MS/ha, estimée)`, fn, min: 0, max: hi, d: 1 });
+    showGrid(G, fn, { title: `Biomasse ${frDate(it.properties.datetime)} (${colza ? `kg/m² vert${cal ? '' : ', estimée'}` : 't MS/ha, estimée'})`, fn, min: 0, max: hi, d: colza ? 2 : 1 });
     status('');
   } catch (err) { flash('Carte du suivi : ' + err.message, 6000); }
 });
