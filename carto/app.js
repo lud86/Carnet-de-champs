@@ -1369,15 +1369,18 @@ $('btnTrk').onclick = () => trkRun(false);
 $('btnTrkAll').onclick = () => { if (confirm(`Chercher les images lisibles de la campagne ${bioCamp() - 1}–${bioCamp()} pour les ${S.fields.length} parcelles ? La première fois, ça peut prendre un moment (une dizaine d'images par parcelle).`)) trkRun(true); };
 async function renderTrack() {
   const el = $('trkRes'); if (!el || !S.field) return;
+  try { await renderTrack0(el); } catch (e) { console.error(e); el.innerHTML = `<div class="empty">Suivi de la biomasse : affichage impossible (${esc(e.message || String(e))}).</div>`; }
+}
+async function renderTrack0(el) {
   const fid = S.field.id, camp = bioCamp(), rec = await DB.get('meta', trkKey(fid, camp));
   if (!S.field || S.field.id !== fid || bioCamp() !== camp) return;
-  const all = (rec && rec.pts) || [], pts = all.filter(p => !trkVeiled(p, all));
+  const all = ((rec && rec.pts) || []).filter(p => p && p.d && Number.isFinite(p.lai)), pts = all.filter(p => !trkVeiled(p, all));
   if (!pts.length) { el.innerHTML = `<div class="empty">${rec ? `Pas encore d'image lisible sur cette parcelle pour ${camp - 1}–${camp}.` : 'Recherche des images de la campagne…'}</div>`; return; }
   const M = S.innPar.m, K = S.innPar.k, colza = bioCrop() === 'colza';
   // colza : biomasse verte en kg/m² comme la réglette azote ; calage sur vos pesées en kg/m² vert s'il existe (entrée
   // d'hiver jusqu'à fin décembre, sortie d'hiver ensuite), sinon matière sèche estimée par le LAI à 12 % de matière sèche ;
   // azote absorbé = biomasse verte × 50 (entrée d'hiver) ou × 65 (sortie d'hiver), référentiel GREN
-  const cals = {}, calOf = st => st in cals ? cals[st] : (cals[st] = ['lai', 'ndvi', 'ndre', 'cire'].map(ix => bioCal(camp, st, ix, 'colza', 'mv')).find(Boolean) || null);
+  const cals = {}, calOf = st => st in cals ? cals[st] : (cals[st] = ['lai', 'ndvi', 'ndre', 'cire'].map(ix => { try { return bioCal(camp, st, ix, 'colza', 'mv'); } catch (e) { console.warn(e); return null; } }).find(c => c && Number.isFinite(c.a) && Number.isFinite(c.b)) || null);
   const val = p => {
     if (!colza) return { y: M * p.lai, qn: Number.isFinite(p.ccc) && p.ccc !== null ? K * p.ccc : NaN };
     const st = p.d.slice(5, 7) >= '08' ? 'EH' : 'SH', cal = calOf(st), x = cal && p[cal.index];
@@ -1420,7 +1423,7 @@ $('trkRes').addEventListener('click', async e => {
     if (!res || S.field !== f) { status(''); return; }
     const M = S.innPar.m, G = new Float32Array(res.lai.length).fill(NaN), colza = bioCrop() === 'colza';
     const st = it.properties.datetime.slice(5, 7) >= '08' ? 'EH' : 'SH';
-    const cal = colza ? ['lai', 'ndvi', 'ndre', 'cire'].map(ix => bioCal(bioCamp(), st, ix, 'colza', 'mv')).find(Boolean) : null;
+    const cal = colza ? ['lai', 'ndvi', 'ndre', 'cire'].map(ix => { try { return bioCal(bioCamp(), st, ix, 'colza', 'mv'); } catch (e) { return null; } }).find(c => c && Number.isFinite(c.a) && Number.isFinite(c.b)) : null;
     for (let k = 0; k < G.length; k++) {
       if (cal) { const x = res[cal.index] && res[cal.index][k]; if (Number.isFinite(x)) G[k] = Math.max(0, cal.a + cal.b * x); }
       else if (Number.isFinite(res.lai[k])) G[k] = colza ? M * res.lai[k] * 0.1 / 0.12 : M * res.lai[k];
@@ -1725,12 +1728,13 @@ function bioAutoUnit() {
   if (u) $('bioUnit').value = u;
 }
 function renderBio() {
-  bioAutoUnit();
+  if (S.field) renderTrack();
+  try { bioAutoUnit(); } catch (e) { console.warn(e); }
   const has = !!S.field;
   $('bioNoField').hidden = has; $('bioBody').hidden = !has;
   $('rgNoField').hidden = has; $('rgBody').hidden = !has;
   if (!has) return;
-  renderTrack(); trkAuto();
+  trkAuto();
   const b = curBio();
   if (b && b.crop && b.crop !== bioCrop() && BCROP[b.crop]) { $('bioCrop').value = b.crop; setBioUnits(); }
   const camp = bioCamp(), stage = bioStage(), idx = b ? idxOf(b) : (stage === 'FM' ? 'lai' : $('bioIdx').value);
