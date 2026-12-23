@@ -770,7 +770,7 @@
               <dt>Fichier de données</dt><dd><code>carnet-donnees.json</code></dd>
               <dt>Dernière sauvegarde</dt><dd id="lastSaved">—</dd>
               <dt>Adresse actuelle</dt><dd><code id="currentOrigin"></code></dd>
-              <dt>Version du Carnet</dt><dd><code>2026-12-17-2</code></dd>
+              <dt>Version du Carnet</dt><dd><code>2026-12-23-1</code></dd>
             </dl>
             <p class="sub" style="padding:0 16px 14px;margin:0;">
               Pour que la liaison au dossier reste stable d'une session à l'autre, lance l'appli via
@@ -2302,7 +2302,7 @@ async function refreshLogsFromFolder(showToast){
           const file = await entry.getFile();
           const text = await file.text();
           const deviceId = deviceIdFromLogFilename(name);
-          fileGroups.push({device: deviceId, events: parseAgLogText(text, deviceId)});
+          fileGroups.push({device: deviceId, tab: isTabLogName(name), events: parseAgLogText(text, deviceId)});
           filesRead++;
         }catch(e){ console.error('Erreur lecture', name, e); }
       }
@@ -2316,7 +2316,7 @@ async function refreshLogsFromFolder(showToast){
     if(showToast) toast("Aucun fichier AgOpenGPS_Events_Log*.txt trouvé dans ce dossier.");
     return;
   }
-  fileGroups = reconcileDefaultDeviceFiles(fileGroups);
+  fileGroups = dropEventsKnownFromTabs(reconcileDefaultDeviceFiles(fileGroups));
   const allEvents = fileGroups.reduce((acc,g)=> acc.concat(g.events), []);
   const sessions = computeSessionsFromEvents(allEvents);
   logSessions = sessions;
@@ -2338,8 +2338,25 @@ async function refreshLogsFromFolder(showToast){
    ("-12", "-29"...) est ignoré : il ne change pas d'appareil, juste de
    génération du même fichier. */
 function deviceIdFromLogFilename(name){
+  // journal écrit par journal-tablette.ps1 : une tablette = un fichier, nom de la machine dedans
+  const t = String(name||'').match(/AgOpenGPS_Events_Log-TAB-([A-Za-z0-9_-]+)\.txt$/i);
+  if(t) return t[1].toUpperCase();
   const m = String(name||'').match(/AgOpenGPS_Events_Log-(DESKTOP-[A-Z0-9]+)/i);
   return m ? m[1].toUpperCase() : 'default';
+}
+const isTabLogName = name => /AgOpenGPS_Events_Log-TAB-/i.test(String(name||''));
+/* Les fichiers -TAB- ne contiennent que les lignes de leur tablette, avec son outil.
+   Le journal partagé (et ses copies en conflit OneDrive) contient les mêmes ouvertures
+   de champ mélangées entre tablettes : on y retire tout ce qu'un fichier -TAB- a déjà,
+   pour ne pas compter deux fois une session ni lui donner l'outil d'une autre tablette. */
+function dropEventsKnownFromTabs(fileGroups){
+  const tabs = fileGroups.filter(g => g.tab);
+  if(!tabs.length) return fileGroups;
+  const sigKey = ev => Math.round(ev.date.getTime()/60000)+'|'+ev.type+'|'+(ev.fieldName||ev.vehicle||'').toLowerCase();
+  const known = new Set();
+  tabs.forEach(g => g.events.forEach(ev => known.add(sigKey(ev))));
+  fileGroups.forEach(g => { if(!g.tab) g.events = g.events.filter(ev => !known.has(sigKey(ev))); });
+  return fileGroups;
 }
 
 /* Quand plusieurs appareils synchronisent chacun leur "AgOpenGPS_Events_Log.txt"
@@ -2358,7 +2375,7 @@ function deviceIdFromLogFilename(name){
    ce qui donnait l'impression que "tout redevenait vide" après le passage au
    suivi par appareil. */
 function reconcileDefaultDeviceFiles(fileEventGroups){
-  const named = fileEventGroups.filter(g => g.device !== 'default' && g.events.length);
+  const named = fileEventGroups.filter(g => g.device !== 'default' && !g.tab && g.events.length);
   const sigKey = ev => ev.date.getTime()+'|'+ev.type+'|'+(ev.fieldName||ev.vehicle||'');
   const namedSigSets = named.map(g => ({
     device: g.device,
@@ -2481,7 +2498,8 @@ function computeSessionsFromEvents(allEvents){
       currentVehicleByDevice[ev.device] = ev.vehicle;
       return;
     }
-    const key = ev.fieldName.toLowerCase();
+    // par tablette : deux tracteurs peuvent avoir le même champ ouvert en même temps
+    const key = (ev.device || 'default')+'|'+ev.fieldName.toLowerCase();
     if(ev.type === 'open'){
       openTimes[key] = {name: ev.fieldName, date: ev.date, vehicle: currentVehicleByDevice[ev.device] || null, device: ev.device || 'default'};
     } else {
@@ -2512,10 +2530,10 @@ async function importLogFiles(fileList){
     try{
       const text = await file.text();
       const deviceId = deviceIdFromLogFilename(file.name);
-      fileGroups.push({device: deviceId, events: parseAgLogText(text, deviceId)});
+      fileGroups.push({device: deviceId, tab: isTabLogName(file.name), events: parseAgLogText(text, deviceId)});
     }catch(e){ console.error('Erreur lecture log', file.name, e); }
   }
-  fileGroups = reconcileDefaultDeviceFiles(fileGroups);
+  fileGroups = dropEventsKnownFromTabs(reconcileDefaultDeviceFiles(fileGroups));
   const allEvents = fileGroups.reduce((acc,g)=> acc.concat(g.events), []);
   if(!allEvents.length){
     toast("Aucun événement Opened/Closed trouvé dans ces fichiers.");

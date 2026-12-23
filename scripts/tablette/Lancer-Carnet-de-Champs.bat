@@ -20,6 +20,9 @@ rem anciennes copies : le lien Carto Plaine pointait vers localhost/carto -> pag
 if not exist "carto" mkdir "carto" >nul 2>nul
 > "carto\index.html" echo ^<!DOCTYPE html^>^<meta charset="utf-8"^>^<script^>location.replace("https://lud86.github.io/Carnet-de-champs/carto/"+location.hash)^</script^>^<a href="https://lud86.github.io/Carnet-de-champs/carto/"^>Carto Plaine^</a^>
 
+rem journal AgOpenGPS propre a cette tablette (outil de chaque tracteur), en arriere-plan ; une seule copie tourne
+if exist "%~dp0journal-tablette.ps1" start "" /min powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%~dp0journal-tablette.ps1"
+
 rem serveur deja lance ? s'il sert bien CE dossier on ouvre seulement l'appli,
 rem sinon (ancien serveur lance depuis un autre dossier) on l'arrete et on relance
 netstat -ano | findstr /r /c:":8743 .*LISTENING" >nul 2>nul

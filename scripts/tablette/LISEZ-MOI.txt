@@ -19,6 +19,9 @@ Contenu :
   index.html              meme appli (adresse courte)
   Lancer-Carnet-de-Champs.bat   lanceur (mise a jour + serveur)
   serveur-local.ps1       serveur utilise si Python n'est pas installe
+  journal-tablette.ps1    copie le journal AgOpenGPS de CETTE tablette (avec son outil)
+                          dans AgOpenGPS_Events_Log-TAB-<nom>.txt, pour que le Carnet
+                          sache quel outil chaque tracteur utilise
   Demarrage-Automatique.vbs     lancement discret au demarrage de Windows
   carto\index.html        renvoie vers Carto Plaine en ligne
   sw.js, manifest.json, icones  pour l'installation comme application
